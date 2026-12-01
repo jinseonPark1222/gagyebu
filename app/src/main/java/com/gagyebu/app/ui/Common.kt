@@ -1,0 +1,369 @@
+package com.gagyebu.app.ui
+
+import android.content.Intent
+import android.provider.Settings
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.addPathNodes
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.LifecycleResumeEffect
+import com.gagyebu.app.data.Category
+import com.gagyebu.app.notify.PaymentListenerService
+import java.text.NumberFormat
+import java.time.LocalDate
+import java.time.format.TextStyle
+import java.util.Locale
+
+// ---------------- 색과 테마 ----------------
+
+object Palette {
+    val Teal = Color(0xFF0B7A64)
+    val TealDark = Color(0xFF0B5B4B)
+    val TealSoft = Color(0xFFE3F2EE)
+    val Bg = Color(0xFFF4F6F8)
+    val Ink = Color(0xFF15181D)
+    val Muted = Color(0xFF5B6470)
+    val Sub = Color(0xFF3F4A55)
+    val Line = Color(0xFFE3E7EC)
+    val Border = Color(0xFFD5DBE1)
+    val Chip = Color(0xFFF1F3F5)
+    val Track = Color(0xFFE8ECEF)
+    val Blue = Color(0xFF2F62C9)
+    val BlueSoft = Color(0xFFEAF0FB)
+    val Orange = Color(0xFFC2540A)
+    val OrangeSoft = Color(0xFFFBEDE3)
+    val BarSoft = Color(0xFFB9DDD4)
+
+    /** 원 그래프 조각 색. 순서대로 쓴다. 마지막은 '기타'용 회색. */
+    val Chart = listOf(
+        Teal, Blue, Color(0xFFE08A2E), Color(0xFF8A5CD1), Color(0xFFD6577A), Color(0xFF3AA6B9),
+    )
+    val ChartOther = Color(0xFFA3ACB6)
+}
+
+@Composable
+fun GagyebuTheme(content: @Composable () -> Unit) {
+    MaterialTheme(
+        colorScheme = lightColorScheme(
+            primary = Palette.Teal,
+            onPrimary = Color.White,
+            primaryContainer = Palette.TealSoft,
+            onPrimaryContainer = Palette.TealDark,
+            secondary = Palette.Blue,
+            background = Palette.Bg,
+            onBackground = Palette.Ink,
+            surface = Color.White,
+            onSurface = Palette.Ink,
+            surfaceVariant = Palette.Chip,
+            onSurfaceVariant = Palette.Muted,
+            surfaceContainerLowest = Color.White,
+            surfaceContainerLow = Color.White,
+            surfaceContainer = Color.White,
+            surfaceContainerHigh = Color.White,
+            surfaceContainerHighest = Palette.Chip,
+            outline = Palette.Border,
+            outlineVariant = Palette.Line,
+            error = Palette.Orange,
+        ),
+        content = content,
+    )
+}
+
+// ---------------- 아이콘 (선 아이콘을 직접 그린다) ----------------
+
+private fun strokeIcon(name: String, vararg paths: String, width: Float = 1.8f): ImageVector =
+    ImageVector.Builder(name, 24.dp, 24.dp, 24f, 24f).apply {
+        paths.forEach {
+            addPath(
+                pathData = addPathNodes(it),
+                fill = null,
+                stroke = SolidColor(Color.Black),
+                strokeLineWidth = width,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+            )
+        }
+    }.build()
+
+private fun circle(cx: Float, cy: Float, r: Float) =
+    "M${cx - r} ${cy}a$r $r 0 1 0 ${2 * r} 0a$r $r 0 1 0 ${-2 * r} 0"
+
+object AppIcons {
+    val Home by lazy { strokeIcon("home", "M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z") }
+    val Inbox by lazy {
+        strokeIcon("inbox", "M3 13h5l1.5 3h5l1.5-3h5", "M5.5 5h13l2.5 8v6a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-6z")
+    }
+    val Plus by lazy { strokeIcon("plus", "M12 5v14M5 12h14", width = 2.2f) }
+    val Pie by lazy { strokeIcon("pie", "M11 3.5a8.5 8.5 0 1 0 9.5 9.5H11z", "M14.5 3.2a8.5 8.5 0 0 1 6.3 6.3h-6.3z") }
+    val More by lazy { strokeIcon("more", circle(5f, 12f, 0.9f), circle(12f, 12f, 0.9f), circle(19f, 12f, 0.9f), width = 2.4f) }
+    val Left by lazy { strokeIcon("left", "m15 6-6 6 6 6", width = 2f) }
+    val Right by lazy { strokeIcon("right", "m9 6 6 6-6 6", width = 2f) }
+    val Close by lazy { strokeIcon("close", "M6 6l12 12M18 6 6 18", width = 2f) }
+    val Check by lazy { strokeIcon("check", "m5 12.5 4.5 4.5L19 7.5", width = 2f) }
+    val Trash by lazy { strokeIcon("trash", "M4 7h16", "M9 7V4.5h6V7", "M6.5 7l1 13h9l1-13") }
+    val Bell by lazy { strokeIcon("bell", "M6 16V11a6 6 0 1 1 12 0v5l1.5 2h-15z", "M10 20.5a2 2 0 0 0 4 0") }
+}
+
+// ---------------- 숫자·날짜 표시 ----------------
+
+private val numberFormat = NumberFormat.getNumberInstance(Locale.KOREA)
+
+fun won(n: Long): String = numberFormat.format(n) + "원"
+fun num(n: Long): String = numberFormat.format(n)
+
+/** 막대 그래프 위 짧은 금액: 787,700 -> "79만" */
+fun manwon(n: Long): String = if (n < 10_000) num(n) else "${(n + 5_000) / 10_000}만"
+
+fun dayLabel(date: LocalDate, today: LocalDate = LocalDate.now()): String {
+    val md = "${date.monthValue}월 ${date.dayOfMonth}일"
+    return when (date) {
+        today -> "오늘 · $md"
+        today.minusDays(1) -> "어제 · $md"
+        else -> "$md (${date.dayOfWeek.getDisplayName(TextStyle.SHORT, Locale.KOREAN)})"
+    }
+}
+
+/** 카테고리 id로 찾기. 소분류면 대분류도 찾아 준다. */
+class CategoryLookup(all: List<Category>) {
+    private val byId = all.associateBy { it.id }
+    operator fun get(id: Long?): Category? = id?.let { byId[it] }
+    fun top(id: Long?): Category? {
+        val c = get(id) ?: return null
+        return c.parentId?.let { byId[it] } ?: c
+    }
+    fun label(id: Long?): String {
+        val c = get(id) ?: return "미분류"
+        val parent = c.parentId?.let { byId[it] }
+        return if (parent != null) "${parent.name} · ${c.name}" else c.name
+    }
+    fun emoji(id: Long?): String = get(id)?.emoji ?: top(id)?.emoji ?: "❔"
+}
+
+// ---------------- 공통 화면 조각 ----------------
+
+@Composable
+fun WhiteCard(
+    modifier: Modifier = Modifier,
+    padding: Dp = 20.dp,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Column(
+        modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(20.dp))
+            .background(Color.White)
+            .padding(padding),
+        content = content,
+    )
+}
+
+@Composable
+fun CategoryIcon(emoji: String, size: Dp = 40.dp, background: Color = Palette.Chip) {
+    Box(
+        Modifier.size(size).clip(RoundedCornerShape(size * 0.3f)).background(background),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(emoji, fontSize = (size.value * 0.48f).sp)
+    }
+}
+
+/** 지출/수입처럼 둘 중 하나 고르는 토글. */
+@Composable
+fun TwoWayToggle(
+    left: String,
+    right: String,
+    leftSelected: Boolean,
+    onLeft: () -> Unit,
+    onRight: () -> Unit,
+    modifier: Modifier = Modifier,
+    rightAccent: Color = Palette.Blue,
+) {
+    Row(
+        modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(Palette.Track)
+            .padding(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        ToggleHalf(left, leftSelected, Palette.Ink, onLeft, Modifier.weight(1f))
+        ToggleHalf(right, !leftSelected, rightAccent, onRight, Modifier.weight(1f))
+    }
+}
+
+@Composable
+private fun ToggleHalf(text: String, selected: Boolean, accent: Color, onClick: () -> Unit, modifier: Modifier) {
+    Box(
+        modifier
+            .height(40.dp)
+            .clip(RoundedCornerShape(9.dp))
+            .background(if (selected) Color.White else Color.Transparent)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text,
+            fontSize = 15.sp,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            color = if (selected) accent else Color(0xFF4A5563),
+        )
+    }
+}
+
+/** 카테고리 고르기 칩. */
+@Composable
+fun PickChip(label: String, selected: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    Box(
+        modifier
+            .height(40.dp)
+            .clip(RoundedCornerShape(50))
+            .background(if (selected) Palette.TealSoft else Color.White)
+            .border(
+                width = if (selected) 1.5.dp else 1.dp,
+                color = if (selected) Palette.Teal else Palette.Border,
+                shape = RoundedCornerShape(50),
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            label,
+            fontSize = 14.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            color = if (selected) Palette.TealDark else Palette.Ink,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+fun ScreenTitle(text: String, modifier: Modifier = Modifier, trailing: @Composable () -> Unit = {}) {
+    Row(
+        modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp, top = 16.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(text, fontSize = 22.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+        trailing()
+    }
+}
+
+/** 한 달 예산 입력 창. */
+@Composable
+fun BudgetDialog(current: Long, onSave: (Long) -> Unit, onDismiss: () -> Unit) {
+    var text by remember { mutableStateOf(if (current > 0) current.toString() else "") }
+    val value = text.filter { it.isDigit() }.take(12).toLongOrNull() ?: 0L
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("한 달 생활비 예산") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { s -> text = s.filter { it.isDigit() }.take(12) },
+                    singleLine = true,
+                    suffix = { Text("원") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Text(if (value > 0) won(value) else "예: 1200000", color = Palette.Muted, fontSize = 13.sp)
+            }
+        },
+        confirmButton = { TextButton(onClick = { onSave(value) }) { Text("저장") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("취소") } },
+    )
+}
+
+/** 알림 접근 권한이 꺼져 있으면 안내 카드를 보여주고, 누르면 설명 후 설정 화면을 연다. */
+@Composable
+fun ListenerPermissionCard(modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    var enabled by remember { mutableStateOf(PaymentListenerService.isEnabled(context)) }
+    var showInfo by remember { mutableStateOf(false) }
+    LifecycleResumeEffect(Unit) {
+        enabled = PaymentListenerService.isEnabled(context)
+        onPauseOrDispose { }
+    }
+    if (enabled) return
+
+    Row(
+        modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(Palette.OrangeSoft)
+            .clickable { showInfo = true }
+            .padding(16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(AppIcons.Bell, contentDescription = null, tint = Palette.Orange)
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text("결제 알림 자동 수집이 꺼져 있어요", fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+            Text("눌러서 알림 접근을 허용해 주세요", fontSize = 13.sp, color = Palette.Sub)
+        }
+    }
+
+    if (showInfo) {
+        AlertDialog(
+            onDismissRequest = { showInfo = false },
+            title = { Text("알림 접근 허용") },
+            text = {
+                Text(
+                    "문자, 카톡 알림톡, 카드·은행 앱, 토스에서 오는 결제 알림을 읽어 대기함에 모아요.\n\n" +
+                        "결제로 보이는 알림만 이 폰 안에 저장하고, 그 밖의 알림 내용은 저장하거나 밖으로 보내지 않아요.\n\n" +
+                        "다음 화면에서 '가계부'를 찾아 켜 주세요."
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    showInfo = false
+                    context.startActivity(
+                        Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    )
+                }) { Text("설정 열기") }
+            },
+            dismissButton = { TextButton(onClick = { showInfo = false }) { Text("나중에") } },
+        )
+    }
+}

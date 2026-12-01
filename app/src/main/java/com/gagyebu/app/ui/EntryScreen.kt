@@ -1,0 +1,410 @@
+package com.gagyebu.app.ui
+
+import android.app.Application
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberDatePickerState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.SavedStateHandle
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.gagyebu.app.core.Calculator
+import com.gagyebu.app.data.Category
+import com.gagyebu.app.data.Kind
+import com.gagyebu.app.data.LedgerItem
+import com.gagyebu.app.data.Time
+import com.gagyebu.app.repo
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import java.time.Instant
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.LocalTime
+import java.time.ZoneOffset
+import java.time.format.TextStyle
+import java.util.Locale
+import kotlin.math.abs
+
+data class EntryState(
+    val loaded: Boolean = false,
+    val editingId: Long? = null,
+    val pendingId: Long? = null,
+    val kind: String = Kind.EXPENSE,
+    /** 승인 취소처럼 음수로 저장된 내역을 고칠 때 부호를 유지한다. */
+    val negative: Boolean = false,
+    val expr: String = "",
+    val parentId: Long? = null,
+    val subId: Long? = null,
+    val merchant: String = "",
+    val memo: String = "",
+    val date: LocalDate = LocalDate.now(),
+    val time: LocalTime = LocalTime.now().withSecond(0).withNano(0),
+    val createdAt: Long? = null,
+    val error: String? = null,
+)
+
+class EntryViewModel(app: Application, handle: SavedStateHandle) : AndroidViewModel(app) {
+    private val repo = app.repo
+    private val id: Long = handle.get<Long>("id") ?: -1L
+
+    private val _state = MutableStateFlow(EntryState(loaded = id <= 0))
+    val state: StateFlow<EntryState> = _state
+
+    val categories: StateFlow<List<Category>> =
+        repo.categories.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    init {
+        if (id > 0) viewModelScope.launch {
+            val item = repo.getItem(id)
+            if (item == null) {
+                _state.update { it.copy(loaded = true) }
+                return@launch
+            }
+            val cat = item.categoryId?.let { repo.getCategory(it) }
+            val t = Time.toLocal(item.occurredAt)
+            _state.value = EntryState(
+                loaded = true,
+                editingId = item.id,
+                pendingId = item.pendingId,
+                kind = item.kind,
+                negative = item.amount < 0,
+                expr = abs(item.amount).toString(),
+                parentId = cat?.parentId ?: cat?.id,
+                subId = if (cat?.parentId != null) cat.id else null,
+                merchant = item.merchant,
+                memo = item.memo,
+                date = t.toLocalDate(),
+                time = t.toLocalTime(),
+                createdAt = item.createdAt,
+            )
+        }
+    }
+
+    fun press(key: String) = _state.update { it.copy(expr = Calculator.press(it.expr, key), error = null) }
+    fun setKind(kind: String) = _state.update { if (it.kind == kind) it else it.copy(kind = kind, parentId = null, subId = null) }
+    fun pickParent(id: Long) = _state.update { it.copy(parentId = id, subId = null) }
+    fun pickSub(id: Long) = _state.update { it.copy(subId = if (it.subId == id) null else id) }
+    fun setMerchant(v: String) = _state.update { it.copy(merchant = v) }
+    fun setMemo(v: String) = _state.update { it.copy(memo = v) }
+    fun setDate(d: LocalDate) = _state.update { it.copy(date = d) }
+
+    fun save(onDone: () -> Unit) {
+        val st = _state.value
+        val amount = maxOf(0L, Calculator.evaluate(st.expr))
+        if (amount == 0L) {
+            _state.update { it.copy(error = "금액을 입력해 주세요") }
+            return
+        }
+        val categoryId = st.subId ?: st.parentId
+        viewModelScope.launch {
+            val item = LedgerItem(
+                id = st.editingId ?: 0L,
+                kind = st.kind,
+                amount = if (st.negative) -amount else amount,
+                categoryId = categoryId,
+                merchant = st.merchant.trim(),
+                memo = st.memo.trim(),
+                occurredAt = Time.toMillis(LocalDateTime.of(st.date, st.time)),
+                pendingId = st.pendingId,
+                createdAt = st.createdAt ?: System.currentTimeMillis(),
+            )
+            repo.upsertItem(item)
+            if (categoryId != null && item.merchant.isNotBlank()) repo.rememberMerchant(item.merchant, categoryId)
+            onDone()
+        }
+    }
+
+    fun delete(onDone: () -> Unit) {
+        val target = _state.value.editingId ?: return
+        viewModelScope.launch {
+            repo.deleteItem(target)
+            onDone()
+        }
+    }
+}
+
+private fun prettyExpr(expr: String): String =
+    Regex("""\d+""").replace(expr) { num(it.value.toLong()) }
+        .replace("*", " × ")
+        .replace("/", " ÷ ")
+        .replace("+", " + ")
+        .replace("-", " − ")
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun EntryScreen(onClose: () -> Unit, onEditCategories: () -> Unit, vm: EntryViewModel = viewModel()) {
+    val st by vm.state.collectAsStateWithLifecycle()
+    val cats by vm.categories.collectAsStateWithLifecycle()
+    var showDate by remember { mutableStateOf(false) }
+    var confirmDelete by remember { mutableStateOf(false) }
+
+    val parents = cats.filter { it.kind == st.kind && it.parentId == null && !it.archived }
+    val subs = st.parentId?.let { pid -> cats.filter { it.parentId == pid && !it.archived } }.orEmpty()
+    val result = maxOf(0L, Calculator.evaluate(st.expr))
+    val isIncome = st.kind == Kind.INCOME
+
+    Column(Modifier.fillMaxSize()) {
+        // 상단 줄
+        Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onClose) { Icon(AppIcons.Close, contentDescription = "닫기", tint = Palette.Sub) }
+            Text(
+                if (st.editingId != null) "내역 수정" else "내역 입력",
+                fontSize = 17.sp,
+                fontWeight = FontWeight.Bold,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.weight(1f),
+            )
+            if (st.editingId != null) {
+                IconButton(onClick = { confirmDelete = true }) {
+                    Icon(AppIcons.Trash, contentDescription = "삭제", tint = Palette.Sub)
+                }
+            }
+            TextButton(onClick = { vm.save(onClose) }) {
+                Text("저장", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Palette.Teal)
+            }
+        }
+
+        Column(
+            Modifier.weight(1f).verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            TwoWayToggle(
+                left = "지출 −",
+                right = "수입 +",
+                leftSelected = !isIncome,
+                onLeft = { vm.setKind(Kind.EXPENSE) },
+                onRight = { vm.setKind(Kind.INCOME) },
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+            )
+
+            Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp), horizontalAlignment = Alignment.End) {
+                Text(
+                    if (Calculator.hasOperator(st.expr)) prettyExpr(st.expr) else " ",
+                    fontSize = 15.sp,
+                    color = Palette.Muted,
+                )
+                Text(
+                    (if (isIncome) "+" else if (st.negative) "취소 " else "") + won(result),
+                    fontSize = 38.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = if (isIncome) Palette.Blue else Palette.Ink,
+                )
+                st.error?.let { Text(it, fontSize = 13.sp, color = Palette.Orange) }
+            }
+
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp),
+            ) {
+                items(parents, key = { it.id }) { c ->
+                    PickChip("${c.emoji} ${c.name}", selected = st.parentId == c.id, onClick = { vm.pickParent(c.id) })
+                }
+                item {
+                    Box(
+                        Modifier
+                            .height(40.dp)
+                            .clip(RoundedCornerShape(50))
+                            .border(1.dp, Palette.ChartOther, RoundedCornerShape(50))
+                            .clickable(onClick = onEditCategories)
+                            .padding(horizontal = 14.dp),
+                        contentAlignment = Alignment.Center,
+                    ) { Text("+ 추가", fontSize = 14.sp, color = Palette.Sub) }
+                }
+            }
+
+            if (subs.isNotEmpty()) {
+                Row(
+                    Modifier.padding(horizontal = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text("소분류 (선택)", fontSize = 12.sp, color = Palette.Muted)
+                    subs.forEach { c ->
+                        val on = st.subId == c.id
+                        Text(
+                            c.name,
+                            fontSize = 13.sp,
+                            fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (on) Color.White else Palette.Sub,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (on) Palette.Teal else Palette.Track)
+                                .clickable { vm.pickSub(c.id) }
+                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                        )
+                    }
+                }
+            }
+
+            WhiteCard(Modifier.padding(horizontal = 16.dp), padding = 16.dp) {
+                Row(
+                    Modifier.fillMaxWidth().clickable { showDate = true }.padding(vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("날짜", fontSize = 14.sp, color = Palette.Muted, modifier = Modifier.weight(1f))
+                    val dow = st.date.dayOfWeek.getDisplayName(TextStyle.SHORT, Locale.KOREAN)
+                    Text(
+                        "${st.date.monthValue}월 ${st.date.dayOfMonth}일 ($dow) " +
+                            "%02d:%02d".format(st.time.hour, st.time.minute),
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = st.merchant,
+                    onValueChange = vm::setMerchant,
+                    label = { Text(if (isIncome) "받은 곳" else "사용처") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = st.memo,
+                    onValueChange = vm::setMemo,
+                    label = { Text("메모 (선택)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            Spacer(Modifier.height(4.dp))
+        }
+
+        Keypad(onKey = vm::press, onDone = { vm.save(onClose) })
+    }
+
+    if (showDate) {
+        val pickerState = rememberDatePickerState(
+            initialSelectedDateMillis = st.date.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+        )
+        DatePickerDialog(
+            onDismissRequest = { showDate = false },
+            confirmButton = {
+                TextButton(onClick = {
+                    pickerState.selectedDateMillis?.let {
+                        vm.setDate(Instant.ofEpochMilli(it).atZone(ZoneOffset.UTC).toLocalDate())
+                    }
+                    showDate = false
+                }) { Text("확인") }
+            },
+            dismissButton = { TextButton(onClick = { showDate = false }) { Text("취소") } },
+        ) { DatePicker(state = pickerState) }
+    }
+
+    if (confirmDelete) {
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            title = { Text("이 내역을 지울까요?") },
+            text = { Text("지운 내역은 되돌릴 수 없어요.") },
+            confirmButton = {
+                TextButton(onClick = { confirmDelete = false; vm.delete(onClose) }) { Text("지우기", color = Palette.Orange) }
+            },
+            dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("취소") } },
+        )
+    }
+}
+
+private enum class KeyStyle { NUM, OP, FN, MAIN }
+
+private data class KeyDef(val label: String, val key: String, val style: KeyStyle, val description: String? = null)
+
+private val KEYS = listOf(
+    KeyDef("C", "C", KeyStyle.FN, "모두 지우기"), KeyDef("÷", "/", KeyStyle.OP, "나누기"),
+    KeyDef("×", "*", KeyStyle.OP, "곱하기"), KeyDef("⌫", "back", KeyStyle.FN, "한 글자 지우기"),
+    KeyDef("7", "7", KeyStyle.NUM), KeyDef("8", "8", KeyStyle.NUM), KeyDef("9", "9", KeyStyle.NUM),
+    KeyDef("−", "-", KeyStyle.OP, "빼기"),
+    KeyDef("4", "4", KeyStyle.NUM), KeyDef("5", "5", KeyStyle.NUM), KeyDef("6", "6", KeyStyle.NUM),
+    KeyDef("+", "+", KeyStyle.OP, "더하기"),
+    KeyDef("1", "1", KeyStyle.NUM), KeyDef("2", "2", KeyStyle.NUM), KeyDef("3", "3", KeyStyle.NUM),
+    KeyDef("=", "=", KeyStyle.OP, "계산"),
+    KeyDef("00", "00", KeyStyle.NUM), KeyDef("0", "0", KeyStyle.NUM), KeyDef("000", "000", KeyStyle.NUM),
+    KeyDef("완료", "done", KeyStyle.MAIN),
+)
+
+@Composable
+private fun Keypad(onKey: (String) -> Unit, onDone: () -> Unit) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp))
+            .background(Color.White)
+            .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        KEYS.chunked(4).forEach { row ->
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                row.forEach { k ->
+                    val (bg, fg) = when (k.style) {
+                        KeyStyle.NUM -> Palette.Bg to Palette.Ink
+                        KeyStyle.OP -> Palette.TealSoft to Palette.TealDark
+                        KeyStyle.FN -> Palette.Track to Palette.Sub
+                        KeyStyle.MAIN -> Palette.Teal to Color.White
+                    }
+                    Box(
+                        Modifier
+                            .weight(1f)
+                            .height(54.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(bg)
+                            .clickable { if (k.style == KeyStyle.MAIN) onDone() else onKey(k.key) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            k.label,
+                            color = fg,
+                            fontSize = when (k.style) {
+                                KeyStyle.MAIN -> 16.sp
+                                KeyStyle.FN -> 18.sp
+                                else -> 22.sp
+                            },
+                            fontWeight = if (k.style == KeyStyle.NUM) FontWeight.Medium else FontWeight.SemiBold,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}

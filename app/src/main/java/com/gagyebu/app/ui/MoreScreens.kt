@@ -1,0 +1,476 @@
+package com.gagyebu.app.ui
+
+import android.app.Application
+import android.content.Intent
+import android.provider.Settings
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewModelScope
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.gagyebu.app.BuildConfig
+import com.gagyebu.app.core.PaymentParser
+import com.gagyebu.app.data.Category
+import com.gagyebu.app.data.Kind
+import com.gagyebu.app.data.SourceApp
+import com.gagyebu.app.notify.PaymentListenerService
+import com.gagyebu.app.repo
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import java.time.LocalDateTime
+import java.time.format.DateTimeFormatter
+
+// ======================= 더보기 =======================
+
+@Composable
+fun MoreScreen(onCategories: () -> Unit, onSources: () -> Unit, onParserTest: () -> Unit) {
+    val context = LocalContext.current
+    val repo = context.repo
+    val budget by repo.prefs.budget.collectAsStateWithLifecycle()
+    var listenerOn by remember { mutableStateOf(PaymentListenerService.isEnabled(context)) }
+    var showBudget by remember { mutableStateOf(false) }
+    LifecycleResumeEffect(Unit) {
+        listenerOn = PaymentListenerService.isEnabled(context)
+        onPauseOrDispose { }
+    }
+
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+        ScreenTitle("더보기")
+        WhiteCard(Modifier.padding(horizontal = 16.dp), padding = 4.dp) {
+            MenuRow("한 달 예산", if (budget > 0) won(budget) else "정하지 않음") { showBudget = true }
+            MenuRow("카테고리 편집", "이모지·소분류", onClick = onCategories)
+        }
+        Spacer(Modifier.height(12.dp))
+        WhiteCard(Modifier.padding(horizontal = 16.dp), padding = 4.dp) {
+            MenuRow("알림 접근", if (listenerOn) "허용됨" else "꺼짐", valueColor = if (listenerOn) Palette.Teal else Palette.Orange) {
+                context.startActivity(
+                    Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+            }
+            MenuRow("알림 읽을 앱", "앱별로 끄기", onClick = onSources)
+            MenuRow("알림 인식 테스트", "문구 붙여넣어 확인", onClick = onParserTest)
+        }
+        Spacer(Modifier.height(12.dp))
+        Text(
+            "버전 ${BuildConfig.VERSION_NAME} · 저장한 내역은 이 폰 안에만 있어요",
+            fontSize = 12.sp,
+            color = Palette.Muted,
+            modifier = Modifier.padding(horizontal = 20.dp),
+        )
+        Spacer(Modifier.height(24.dp))
+    }
+
+    if (showBudget) {
+        BudgetDialog(budget, onSave = { repo.prefs.setBudget(it); showBudget = false }, onDismiss = { showBudget = false })
+    }
+}
+
+@Composable
+private fun MenuRow(title: String, value: String, valueColor: Color = Palette.Muted, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(title, fontSize = 15.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+        Text(value, fontSize = 13.sp, color = valueColor)
+        Spacer(Modifier.width(4.dp))
+        Icon(AppIcons.Right, contentDescription = null, tint = Palette.ChartOther, modifier = Modifier.size(18.dp))
+    }
+}
+
+@Composable
+private fun BackTitle(title: String, onBack: () -> Unit, trailing: @Composable () -> Unit = {}) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        IconButton(onClick = onBack) { Icon(AppIcons.Left, contentDescription = "뒤로", tint = Palette.Sub) }
+        Text(title, fontSize = 17.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+        trailing()
+    }
+}
+
+// ======================= 카테고리 편집 =======================
+
+class CategoriesViewModel(app: Application) : AndroidViewModel(app) {
+    private val repo = app.repo
+    val categories: StateFlow<List<Category>> =
+        repo.categories.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    fun add(name: String, emoji: String, kind: String, parentId: Long? = null) =
+        viewModelScope.launch { repo.addCategory(name, emoji, kind, parentId) }
+
+    fun update(c: Category) = viewModelScope.launch { repo.updateCategory(c) }
+    fun archive(c: Category) = viewModelScope.launch { repo.archiveCategory(c) }
+}
+
+private val EMOJIS = listOf(
+    "🍜", "🍚", "🍔", "🍕", "🍣", "🥗", "🍰", "☕", "🍺", "🛵", "🥬", "🛒",
+    "🚌", "🚕", "🚇", "⛽", "🏠", "💡", "📱", "📺", "🎮", "🎬", "📚", "✈️",
+    "💊", "🏥", "💇", "👕", "🎁", "🐶", "👶", "💪", "📦", "💳", "💵", "💰",
+    "💼", "🏦", "🐷", "📈", "🧧", "🙏", "✨", "❤️",
+)
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun CategoriesScreen(onBack: () -> Unit, vm: CategoriesViewModel = viewModel()) {
+    val all by vm.categories.collectAsStateWithLifecycle()
+    var kind by remember { mutableStateOf(Kind.EXPENSE) }
+    // 편집 중인 카테고리. id 0 = 새로 만들기
+    var editing by remember { mutableStateOf<Category?>(null) }
+
+    val live = all.filter { !it.archived }
+    val parents = live.filter { it.kind == kind && it.parentId == null }
+
+    Column(Modifier.fillMaxSize()) {
+        BackTitle("카테고리 편집", onBack)
+        TwoWayToggle(
+            left = "지출",
+            right = "수입",
+            leftSelected = kind == Kind.EXPENSE,
+            onLeft = { kind = Kind.EXPENSE },
+            onRight = { kind = Kind.INCOME },
+            modifier = Modifier.padding(horizontal = 16.dp),
+        )
+        LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(parents, key = { it.id }) { c ->
+                val subs = live.filter { it.parentId == c.id }
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(Color.White)
+                        .clickable { editing = c }
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    CategoryIcon(c.emoji, size = 36.dp)
+                    Spacer(Modifier.width(12.dp))
+                    Text(c.name, fontSize = 15.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                    if (subs.isNotEmpty()) {
+                        Text(
+                            subs.joinToString(" · ") { it.name },
+                            fontSize = 12.sp,
+                            color = Palette.Muted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false).padding(start = 8.dp),
+                        )
+                    }
+                    Icon(AppIcons.Right, contentDescription = null, tint = Palette.ChartOther, modifier = Modifier.size(18.dp))
+                }
+            }
+            item {
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(52.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .border(1.dp, Palette.ChartOther, RoundedCornerShape(16.dp))
+                        .clickable { editing = Category(id = 0, name = "", emoji = if (kind == Kind.INCOME) "💵" else "📦", kind = kind) },
+                    contentAlignment = Alignment.Center,
+                ) { Text("+ 카테고리 추가", fontSize = 15.sp, color = Palette.Sub) }
+            }
+        }
+    }
+
+    editing?.let { target ->
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(onDismissRequest = { editing = null }, sheetState = sheetState, containerColor = Color.White) {
+            CategoryEditor(
+                target = target,
+                subs = live.filter { it.parentId == target.id && target.id != 0L },
+                onSave = { name, emoji ->
+                    if (target.id == 0L) vm.add(name, emoji, target.kind) else vm.update(target.copy(name = name, emoji = emoji))
+                    editing = null
+                },
+                onArchive = { vm.archive(target); editing = null },
+                onAddSub = { name -> vm.add(name, target.emoji, target.kind, target.id) },
+                onRemoveSub = { vm.archive(it) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun CategoryEditor(
+    target: Category,
+    subs: List<Category>,
+    onSave: (String, String) -> Unit,
+    onArchive: () -> Unit,
+    onAddSub: (String) -> Unit,
+    onRemoveSub: (Category) -> Unit,
+) {
+    var name by remember(target.id) { mutableStateOf(target.name) }
+    var emoji by remember(target.id) { mutableStateOf(target.emoji) }
+    var subName by remember { mutableStateOf("") }
+    var confirmArchive by remember { mutableStateOf(false) }
+
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 24.dp).navigationBarsPadding(),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        Text(if (target.id == 0L) "새 카테고리" else "카테고리 수정", fontSize = 18.sp, fontWeight = FontWeight.Bold)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            CategoryIcon(emoji, size = 60.dp, background = if (target.kind == Kind.INCOME) Palette.BlueSoft else Palette.Chip)
+            Spacer(Modifier.width(14.dp))
+            OutlinedTextField(
+                value = name,
+                onValueChange = { name = it.take(10) },
+                label = { Text("이름") },
+                singleLine = true,
+                modifier = Modifier.weight(1f),
+            )
+        }
+
+        Text("아이콘 고르기", fontSize = 12.sp, color = Palette.Muted)
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            EMOJIS.chunked(8).forEach { row ->
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    row.forEach { e ->
+                        val on = e == emoji
+                        Box(
+                            Modifier
+                                .weight(1f)
+                                .height(40.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (on) Palette.TealSoft else Palette.Bg)
+                                .border(if (on) 2.dp else 0.dp, if (on) Palette.Teal else Color.Transparent, RoundedCornerShape(10.dp))
+                                .clickable { emoji = e },
+                            contentAlignment = Alignment.Center,
+                        ) { Text(e, fontSize = 20.sp) }
+                    }
+                    repeat(8 - row.size) { Spacer(Modifier.weight(1f)) }
+                }
+            }
+        }
+        OutlinedTextField(
+            value = "",
+            onValueChange = { typed -> if (typed.isNotBlank()) emoji = typed.trim() },
+            label = { Text("목록에 없으면 키보드 이모지로 입력") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+
+        if (target.id != 0L && target.parentId == null && target.kind == Kind.EXPENSE) {
+            Text("소분류 (선택)", fontSize = 12.sp, color = Palette.Muted)
+            subs.forEach { s ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(s.name, fontSize = 15.sp, modifier = Modifier.weight(1f))
+                    TextButton(onClick = { onRemoveSub(s) }) { Text("빼기", color = Palette.Sub) }
+                }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(
+                    value = subName,
+                    onValueChange = { subName = it.take(10) },
+                    label = { Text("소분류 이름 (예: 배달)") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f),
+                )
+                Spacer(Modifier.width(8.dp))
+                OutlinedButton(onClick = {
+                    if (subName.isNotBlank()) { onAddSub(subName.trim()); subName = "" }
+                }) { Text("추가") }
+            }
+        }
+
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (target.id != 0L) {
+                OutlinedButton(onClick = { confirmArchive = true }, modifier = Modifier.weight(1f).height(52.dp)) {
+                    Text("지우기", color = Palette.Orange)
+                }
+            }
+            Button(
+                onClick = { if (name.isNotBlank()) onSave(name.trim(), emoji) },
+                enabled = name.isNotBlank(),
+                modifier = Modifier.weight(2f).height(52.dp),
+            ) { Text(if (target.id == 0L) "추가하기" else "저장") }
+        }
+    }
+
+    if (confirmArchive) {
+        AlertDialog(
+            onDismissRequest = { confirmArchive = false },
+            title = { Text("'${target.name}' 카테고리를 지울까요?") },
+            text = { Text("이미 저장한 내역은 그대로 남고, 새로 고를 때만 목록에서 빠져요.") },
+            confirmButton = { TextButton(onClick = { confirmArchive = false; onArchive() }) { Text("지우기", color = Palette.Orange) } },
+            dismissButton = { TextButton(onClick = { confirmArchive = false }) { Text("취소") } },
+        )
+    }
+}
+
+// ======================= 알림 읽을 앱 =======================
+
+class SourcesViewModel(app: Application) : AndroidViewModel(app) {
+    private val repo = app.repo
+    val sources: StateFlow<List<SourceApp>> =
+        repo.sources.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    val blocked = repo.prefs.blockedSources
+    fun setBlocked(pkg: String, blocked: Boolean) = repo.prefs.setSourceBlocked(pkg, blocked)
+}
+
+@Composable
+fun SourcesScreen(onBack: () -> Unit, vm: SourcesViewModel = viewModel()) {
+    val sources by vm.sources.collectAsStateWithLifecycle()
+    val blocked by vm.blocked.collectAsStateWithLifecycle()
+
+    Column(Modifier.fillMaxSize()) {
+        BackTitle("알림 읽을 앱", onBack)
+        Text(
+            "결제 알림을 보낸 적 있는 앱이에요. 끄면 그 앱 알림은 더 읽지 않아요.",
+            fontSize = 13.sp,
+            color = Palette.Muted,
+            modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+        )
+        LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (sources.isEmpty()) {
+                item {
+                    WhiteCard {
+                        Text("아직 결제 알림이 들어오지 않았어요.", color = Palette.Muted)
+                    }
+                }
+            }
+            items(sources, key = { it.sourcePackage }) { s ->
+                val on = s.sourcePackage !in blocked
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(Color.White)
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(s.sourceLabel, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                        Text("결제 알림 ${s.count}건", fontSize = 12.sp, color = Palette.Muted)
+                    }
+                    Switch(
+                        checked = on,
+                        onCheckedChange = { vm.setBlocked(s.sourcePackage, !it) },
+                        colors = SwitchDefaults.colors(checkedTrackColor = Palette.Teal),
+                    )
+                }
+            }
+        }
+    }
+}
+
+// ======================= 알림 인식 테스트 =======================
+
+private const val SAMPLE = "[신한체크승인] 홍*동(1234)\n- 승인일시: 11/30 12:13\n- 승인금액: 16,500원\n- 가맹점명: 삼동소바 오산갈곶점\n\n[신한카드 1544-7000]"
+
+@Composable
+fun ParserTestScreen(onBack: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var text by remember { mutableStateOf(SAMPLE) }
+    var message by remember { mutableStateOf<String?>(null) }
+    val parsed = remember(text) { PaymentParser.parse(text, LocalDateTime.now()) }
+    val fmt = DateTimeFormatter.ofPattern("M/d HH:mm")
+
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+        BackTitle("알림 인식 테스트", onBack)
+        Text(
+            "받은 결제 알림 문구를 그대로 붙여넣어 보세요. 제대로 읽히는지 바로 확인할 수 있어요.",
+            fontSize = 13.sp,
+            color = Palette.Muted,
+            modifier = Modifier.padding(horizontal = 20.dp),
+        )
+        OutlinedTextField(
+            value = text,
+            onValueChange = { text = it; message = null },
+            minLines = 6,
+            modifier = Modifier.fillMaxWidth().padding(16.dp),
+        )
+        WhiteCard(Modifier.padding(horizontal = 16.dp)) {
+            if (parsed == null) {
+                Text("결제 알림으로 인식하지 못했어요", fontWeight = FontWeight.SemiBold, color = Palette.Orange)
+                Spacer(Modifier.height(4.dp))
+                Text("이 문구를 Claude에게 보내주시면 인식 규칙에 추가할게요.", fontSize = 13.sp, color = Palette.Muted)
+            } else {
+                ResultLine("금액", won(parsed.amount))
+                ResultLine("가맹점", parsed.merchant.ifBlank { "(찾지 못함)" })
+                ResultLine("일시", parsed.occurredAt.format(fmt))
+                ResultLine("카드·은행", parsed.issuer ?: "-")
+                ResultLine("카드 끝자리", parsed.cardLast4 ?: "-")
+                ResultLine(
+                    "종류",
+                    when (parsed.type.name) {
+                        "CANCEL" -> "승인 취소"
+                        "INCOME" -> "입금"
+                        else -> "지출"
+                    },
+                )
+                Spacer(Modifier.height(12.dp))
+                Button(onClick = {
+                    scope.launch {
+                        val added = context.repo.onNotification("manual.test", "인식 테스트", text, System.currentTimeMillis())
+                        message = if (added) "대기함에 넣었어요" else "이미 같은 결제가 대기함에 있어요"
+                    }
+                }) { Text("대기함에 넣어보기") }
+                message?.let {
+                    Spacer(Modifier.height(4.dp))
+                    Text(it, fontSize = 13.sp, color = Palette.Teal)
+                }
+            }
+        }
+        Spacer(Modifier.height(24.dp))
+    }
+}
+
+@Composable
+private fun ResultLine(label: String, value: String) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+        Text(label, fontSize = 14.sp, color = Palette.Muted, modifier = Modifier.width(88.dp))
+        Text(value, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+    }
+}
