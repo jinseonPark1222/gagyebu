@@ -30,6 +30,15 @@ interface CategoryDao {
 
     @Update
     suspend fun update(category: Category)
+
+    @Query("SELECT * FROM categories")
+    suspend fun all(): List<Category>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(list: List<Category>)
+
+    @Query("DELETE FROM categories")
+    suspend fun deleteAll()
 }
 
 @Dao
@@ -54,6 +63,18 @@ interface LedgerDao {
 
     @Query("DELETE FROM ledger WHERE id = :id")
     suspend fun delete(id: Long)
+
+    @Query("SELECT * FROM ledger WHERE occurredAt >= :from AND occurredAt < :to")
+    suspend fun rangeList(from: Long, to: Long): List<LedgerItem>
+
+    @Query("SELECT * FROM ledger")
+    suspend fun all(): List<LedgerItem>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(list: List<LedgerItem>)
+
+    @Query("DELETE FROM ledger")
+    suspend fun deleteAll()
 }
 
 @Dao
@@ -84,6 +105,18 @@ interface PendingDao {
 
     @Update
     suspend fun update(p: PendingPayment)
+
+    @Query("SELECT * FROM pending WHERE id = :id")
+    suspend fun get(id: Long): PendingPayment?
+
+    @Query("SELECT * FROM pending")
+    suspend fun all(): List<PendingPayment>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(list: List<PendingPayment>)
+
+    @Query("DELETE FROM pending")
+    suspend fun deleteAll()
 }
 
 @Dao
@@ -93,6 +126,15 @@ interface MerchantRuleDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun put(rule: MerchantRule)
+
+    @Query("SELECT * FROM merchant_rules")
+    suspend fun all(): List<MerchantRule>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(list: List<MerchantRule>)
+
+    @Query("DELETE FROM merchant_rules")
+    suspend fun deleteAll()
 }
 
 @Database(

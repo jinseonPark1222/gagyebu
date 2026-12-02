@@ -145,3 +145,37 @@ class RulesTest {
         assertEquals(0, BudgetMath.alertLevel(500_000, 0, 80))
     }
 }
+
+class PeriodsTest {
+    private val dec = java.time.YearMonth.of(2026, 12)
+
+    @Test fun startDayOne() {
+        assertEquals(dec, Periods.current(LocalDate.of(2026, 12, 15), 1))
+        assertEquals("2026년 12월", Periods.label(dec, 1))
+        assertEquals(17, Periods.daysLeft(LocalDate.of(2026, 12, 15), dec, 1))
+    }
+
+    @Test fun startDayTwentyFive() {
+        assertEquals(java.time.YearMonth.of(2026, 11), Periods.current(LocalDate.of(2026, 12, 24), 25))
+        assertEquals(dec, Periods.current(LocalDate.of(2026, 12, 25), 25))
+        assertEquals(LocalDate.of(2027, 1, 24), Periods.lastDay(dec, 25))
+        assertEquals("12/25 ~ 1/24", Periods.label(dec, 25))
+    }
+}
+
+class DuplicateAndChatTest {
+    private val posted = LocalDateTime.of(2026, 12, 2, 10, 47)
+
+    @Test fun mailAndPushMerge() {
+        val mail = ParsedPayment(11990, "카카오페이", posted, TxType.EXPENSE, "카카오페이", null)
+        val push = ParsedPayment(11990, "스타벅스 강남점", posted.plusMinutes(2), TxType.EXPENSE, "카카오페이", null)
+        assertTrue(DuplicateChecker.isSame(mail, push))
+        assertFalse(DuplicateChecker.isSame(mail, push.copy(amount = 12000)))
+    }
+
+    @Test fun strictChat() {
+        assertNull(PaymentParser.parse("신한카드로 30,000원 결제했어", posted, strictChat = true))
+        val kakao = "신한카드\n[신한체크승인] 홍*동(1234)\n- 승인일시: 12/02 12:13\n- 승인금액: 16,500원\n- 가맹점명: 삼동소바"
+        assertEquals(16500L, PaymentParser.parse(kakao, posted, strictChat = true)?.amount)
+    }
+}

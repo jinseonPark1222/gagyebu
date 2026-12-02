@@ -35,6 +35,7 @@ object PaymentParser {
 
     /** "[신한체크승인]", "[신한체크승인취소]" 같은 머리말. */
     private val HEADER = Regex("""\[([^\]\n]*?)(승인취소|취소|승인|결제)]""")
+    private val BRACKET_ISSUER = Regex("""\[[^\]\n]*(카드|체크|은행|뱅크|페이)[^\]\n]*]""")
     private val ISSUER_WORD = Regex("""([가-힣A-Za-z]+(?:카드|체크|은행|뱅크|페이|머니))""")
     private val LAST4 = Regex("""\((\d{4})\)""")
     private val MASKED_NAME = Regex("""^[가-힣]\*[가-힣]{1,3}(님)?$""")
@@ -52,9 +53,17 @@ object PaymentParser {
      * @param trustedSource 은행·카드·페이 앱에서 온 알림이면 그 앱 이름.
      *   이런 앱은 문구에 은행 이름이 없어도 결제로 읽는다. (예: 카카오뱅크 "입금 1,000원")
      *   카톡·문자·메일처럼 대화가 섞이는 곳에서 온 알림은 null로 둔다.
+     * @param strictChat 카톡 같은 메신저에서 온 알림이면 true. 카드사 알림톡 형식
+     *   ([…승인] 머리말, '금액:' 항목, [○○카드] 같은 대괄호 이름, [Web발신])일 때만 읽는다.
+     *   친구가 "신한카드로 3만원 결제했어"라고 보낸 대화를 결제로 잡지 않으려는 것.
      * @return 결제 알림이 아니면 null
      */
-    fun parse(text: String, postedAt: LocalDateTime, trustedSource: String? = null): ParsedPayment? {
+    fun parse(
+        text: String,
+        postedAt: LocalDateTime,
+        trustedSource: String? = null,
+        strictChat: Boolean = false,
+    ): ParsedPayment? {
         val t = text.replace("\r", "").trim()
         if (KEYWORDS.none { it in t }) return null
         if (AD_WORDS.any { it in t }) return null
@@ -67,6 +76,9 @@ object PaymentParser {
 
         // 카드사·은행 이름도, 항목 이름도 없으면 개인 대화일 가능성이 높아 건너뛴다.
         if (issuer == null && labeledAmount == null) return null
+        if (strictChat && header == null && labeledAmount == null &&
+            !BRACKET_ISSUER.containsMatchIn(t) && "[Web발신]" !in t
+        ) return null
 
         val amount = labeledAmount?.groupValues?.get(1)?.toAmount()
             ?: firstPlainAmount(t)

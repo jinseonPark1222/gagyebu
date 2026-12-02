@@ -3,6 +3,9 @@ package com.gagyebu.app.ui
 import android.app.Application
 import android.content.Intent
 import android.provider.Settings
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -52,6 +55,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -71,7 +75,9 @@ import com.gagyebu.app.repo
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import kotlin.math.roundToInt
@@ -79,10 +85,61 @@ import kotlin.math.roundToInt
 // ======================= 더보기 =======================
 
 @Composable
-fun MoreScreen(onCategories: () -> Unit, onSources: () -> Unit, onParserTest: () -> Unit) {
+fun MoreScreen(
+    onCategories: () -> Unit,
+    onSources: () -> Unit,
+    onParserTest: () -> Unit,
+    onFixed: () -> Unit,
+    onSavings: () -> Unit,
+) {
     val context = LocalContext.current
     val repo = context.repo
+    val scope = rememberCoroutineScope()
     val budget by repo.prefs.budget.collectAsStateWithLifecycle()
+    val startDay by repo.prefs.monthStartDay.collectAsStateWithLifecycle()
+    val fixedItems by repo.prefs.fixedItems.collectAsStateWithLifecycle()
+    val goals by repo.prefs.savingsGoals.collectAsStateWithLifecycle()
+    var showStartDay by remember { mutableStateOf(false) }
+    // 되돌리기 전에 확인받을 백업 내용
+    var pendingRestore by remember { mutableStateOf<String?>(null) }
+    fun toast(msg: String) = Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+
+    val stamp = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd"))
+    val backupLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        if (uri != null) scope.launch {
+            val ok = runCatching {
+                val json = repo.exportBackupJson()
+                withContext(Dispatchers.IO) {
+                    context.contentResolver.openOutputStream(uri)?.use { it.write(json.toByteArray(Charsets.UTF_8)) }
+                        ?: error("파일을 열 수 없어요")
+                }
+            }.isSuccess
+            toast(if (ok) "백업 파일을 만들었어요" else "백업 파일을 만들지 못했어요")
+        }
+    }
+    val csvLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
+        if (uri != null) scope.launch {
+            val ok = runCatching {
+                val csv = repo.exportCsv()
+                withContext(Dispatchers.IO) {
+                    context.contentResolver.openOutputStream(uri)?.use { it.write(csv.toByteArray(Charsets.UTF_8)) }
+                        ?: error("파일을 열 수 없어요")
+                }
+            }.isSuccess
+            toast(if (ok) "엑셀용 파일을 만들었어요" else "파일을 만들지 못했어요")
+        }
+    }
+    val restoreLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) scope.launch {
+            val text = runCatching {
+                withContext(Dispatchers.IO) {
+                    context.contentResolver.openInputStream(uri)?.use { it.readBytes().toString(Charsets.UTF_8) }
+                }
+            }.getOrNull()
+            if (text != null && text.contains("\"gagyebu\"")) pendingRestore = text
+            else toast("가계부 백업 파일이 아니에요")
+        }
+    }
     val inboxNotifyOn by repo.prefs.inboxNotify.collectAsStateWithLifecycle()
     val alertOn by repo.prefs.alertEnabled.collectAsStateWithLifecycle()
     val threshold by repo.prefs.alertThreshold.collectAsStateWithLifecycle()
@@ -103,6 +160,9 @@ fun MoreScreen(onCategories: () -> Unit, onSources: () -> Unit, onParserTest: ()
         ScreenTitle("더보기")
         WhiteCard(Modifier.padding(horizontal = 16.dp), padding = 4.dp) {
             MenuRow("한 달 예산", if (budget > 0) won(budget) else "정하지 않음") { showBudget = true }
+            MenuRow("한 달 시작일", if (startDay == 1) "매달 1일" else "매달 ${startDay}일") { showStartDay = true }
+            MenuRow("고정 지출·수입", if (fixedItems.isEmpty()) "월세·구독료" else "${fixedItems.count { it.active }}개", onClick = onFixed)
+            MenuRow("저축", if (goals.isEmpty()) "시작일부터 모은 돈" else "목표 ${goals.size}개", onClick = onSavings)
             MenuRow("카테고리 편집", "이모지·소분류", onClick = onCategories)
         }
         Spacer(Modifier.height(12.dp))
@@ -197,8 +257,14 @@ fun MoreScreen(onCategories: () -> Unit, onSources: () -> Unit, onParserTest: ()
             MenuRow("알림 인식 테스트", "문구 붙여넣어 확인", onClick = onParserTest)
         }
         Spacer(Modifier.height(12.dp))
+        WhiteCard(Modifier.padding(horizontal = 16.dp), padding = 4.dp) {
+            MenuRow("백업 파일 만들기", "폰 바꿀 때") { backupLauncher.launch("가계부_백업_$stamp.json") }
+            MenuRow("백업에서 되돌리기", "파일 고르기") { restoreLauncher.launch(arrayOf("application/json", "application/octet-stream", "text/plain")) }
+            MenuRow("엑셀로 내보내기", "CSV 파일") { csvLauncher.launch("가계부_$stamp.csv") }
+        }
+        Spacer(Modifier.height(12.dp))
         Text(
-            "버전 ${BuildConfig.VERSION_NAME} · 저장한 내역은 이 폰 안에만 있어요",
+            "버전 ${BuildConfig.VERSION_NAME} · 저장한 내역은 이 폰 안에만 있어요. 폰을 바꿀 땐 백업 파일을 옮겨 주세요.",
             fontSize = 12.sp,
             color = Palette.Muted,
             modifier = Modifier.padding(horizontal = 20.dp),
@@ -209,10 +275,63 @@ fun MoreScreen(onCategories: () -> Unit, onSources: () -> Unit, onParserTest: ()
     if (showBudget) {
         BudgetDialog(budget, onSave = { repo.setBudget(it); showBudget = false; askNotify() }, onDismiss = { showBudget = false })
     }
+    if (showStartDay) {
+        StartDayDialog(startDay, onSave = { repo.setMonthStartDay(it); showStartDay = false }, onDismiss = { showStartDay = false })
+    }
+    pendingRestore?.let { json ->
+        AlertDialog(
+            onDismissRequest = { pendingRestore = null },
+            title = { Text("백업에서 되돌릴까요?") },
+            text = { Text("지금 폰에 있는 내역·카테고리·설정이 모두 백업 파일 내용으로 바뀌어요. 되돌린 뒤에는 취소할 수 없어요.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingRestore = null
+                    scope.launch {
+                        val ok = runCatching { repo.importBackupJson(json) }.isSuccess
+                        toast(if (ok) "백업에서 되돌렸어요" else "백업 파일을 읽지 못했어요")
+                    }
+                }) { Text("되돌리기", color = Palette.Orange) }
+            },
+            dismissButton = { TextButton(onClick = { pendingRestore = null }) { Text("취소") } },
+        )
+    }
+}
+
+/** 한 달 시작일 고르기 (월급날 등). 1~28일 */
+@Composable
+private fun StartDayDialog(current: Int, onSave: (Int) -> Unit, onDismiss: () -> Unit) {
+    var day by remember { mutableIntStateOf(current) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("한 달 시작일") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text("월급날에 맞춰 한 달을 계산할 수 있어요. 예산·통계·내역이 이 날을 기준으로 나뉘어요.", fontSize = 13.sp, color = Palette.Muted)
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Spacer(Modifier.weight(1f))
+                    StepButton("−") { day = if (day <= 1) 28 else day - 1 }
+                    Text(
+                        "매달 ${day}일",
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.width(110.dp),
+                    )
+                    StepButton("+") { day = if (day >= 28) 1 else day + 1 }
+                    Spacer(Modifier.weight(1f))
+                }
+                if (day != 1) {
+                    Text("예: ${day}일 ~ 다음 달 ${day - 1}일이 한 달이에요", fontSize = 12.sp, color = Palette.Muted)
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = { onSave(day) }) { Text("저장") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("취소") } },
+    )
 }
 
 @Composable
-private fun MenuRow(title: String, value: String, valueColor: Color = Palette.Muted, onClick: () -> Unit) {
+fun MenuRow(title: String, value: String, valueColor: Color = Palette.Muted, onClick: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -225,7 +344,7 @@ private fun MenuRow(title: String, value: String, valueColor: Color = Palette.Mu
 }
 
 @Composable
-private fun BackTitle(title: String, onBack: () -> Unit, trailing: @Composable () -> Unit = {}) {
+fun BackTitle(title: String, onBack: () -> Unit, trailing: @Composable () -> Unit = {}) {
     Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         IconButton(onClick = onBack) { Icon(AppIcons.Left, contentDescription = "뒤로", tint = Palette.Sub) }
         Text(title, fontSize = 17.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
@@ -247,7 +366,7 @@ class CategoriesViewModel(app: Application) : AndroidViewModel(app) {
     fun archive(c: Category) = viewModelScope.launch { repo.archiveCategory(c) }
 }
 
-private val EMOJIS = listOf(
+val EMOJIS = listOf(
     "🍜", "🍚", "🍔", "🍕", "🍣", "🥗", "🍰", "☕", "🍺", "🛵", "🥬", "🛒",
     "🚌", "🚕", "🚇", "⛽", "🏠", "💡", "📱", "📺", "🎮", "🎬", "📚", "✈️",
     "💊", "🏥", "💇", "👕", "🎁", "🐶", "👶", "💪", "📦", "💳", "💵", "💰",

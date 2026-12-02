@@ -31,6 +31,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TimePicker
+import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -54,6 +56,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.gagyebu.app.core.Calculator
+import com.gagyebu.app.core.TxType
 import com.gagyebu.app.data.Category
 import com.gagyebu.app.data.Kind
 import com.gagyebu.app.data.LedgerItem
@@ -90,22 +93,47 @@ data class EntryState(
     val time: LocalTime = LocalTime.now().withSecond(0).withNano(0),
     val createdAt: Long? = null,
     val error: String? = null,
+    /** 대기함의 결제를 고쳐서 저장하는 중이면 그 결제 id */
+    val fromPendingId: Long? = null,
 )
 
 class EntryViewModel(app: Application, handle: SavedStateHandle) : AndroidViewModel(app) {
     private val repo = app.repo
     private val id: Long = handle.get<Long>("id") ?: -1L
+    private val pendingArg: Long = handle.get<Long>("pendingId") ?: -1L
 
-    /** + 버튼으로 새로 입력하는지 (저장된 내역을 연 게 아닌지) */
-    val isNew: Boolean = id <= 0
+    /** + 버튼으로 새로 입력하는지 (저장된 내역이나 대기함 결제를 연 게 아닌지) */
+    val isNew: Boolean = id <= 0 && pendingArg <= 0
 
-    private val _state = MutableStateFlow(EntryState(loaded = id <= 0))
+    private val _state = MutableStateFlow(EntryState(loaded = isNew))
     val state: StateFlow<EntryState> = _state
 
     val categories: StateFlow<List<Category>> =
         repo.categories.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     init {
+        if (pendingArg > 0) viewModelScope.launch {
+            val p = repo.getPending(pendingArg)
+            if (p == null) {
+                _state.update { it.copy(loaded = true) }
+                return@launch
+            }
+            val cat = p.suggestedCategoryId?.let { repo.getCategory(it) }
+            val t = Time.toLocal(p.occurredAt)
+            _state.value = EntryState(
+                loaded = true,
+                kind = if (p.txType == TxType.INCOME.name) Kind.INCOME else Kind.EXPENSE,
+                negative = p.txType == TxType.CANCEL.name,
+                expr = p.amount.toString(),
+                parentId = cat?.parentId ?: cat?.id,
+                subId = if (cat?.parentId != null) cat.id else null,
+                merchant = p.merchant,
+                memo = if (p.txType == TxType.CANCEL.name) "승인 취소" else "",
+                date = t.toLocalDate(),
+                time = t.toLocalTime().withSecond(0).withNano(0),
+                fromPendingId = p.id,
+            )
+        }
         if (id > 0) viewModelScope.launch {
             val item = repo.getItem(id)
             if (item == null) {
@@ -139,6 +167,7 @@ class EntryViewModel(app: Application, handle: SavedStateHandle) : AndroidViewMo
     fun setMerchant(v: String) = _state.update { it.copy(merchant = v) }
     fun setMemo(v: String) = _state.update { it.copy(memo = v) }
     fun setDate(d: LocalDate) = _state.update { it.copy(date = d) }
+    fun setTime(t: LocalTime) = _state.update { it.copy(time = t) }
 
     fun save(onDone: () -> Unit) {
         val st = _state.value
@@ -160,8 +189,13 @@ class EntryViewModel(app: Application, handle: SavedStateHandle) : AndroidViewMo
                 pendingId = st.pendingId,
                 createdAt = st.createdAt ?: System.currentTimeMillis(),
             )
-            repo.upsertItem(item)
-            if (categoryId != null && item.merchant.isNotBlank()) repo.rememberMerchant(item.merchant, categoryId)
+            val fromPending = st.fromPendingId
+            if (fromPending != null) {
+                repo.savePendingAs(fromPending, item)
+            } else {
+                repo.upsertItem(item)
+                if (categoryId != null && item.merchant.isNotBlank()) repo.rememberMerchant(item.merchant, categoryId)
+            }
             onDone()
         }
     }
@@ -188,6 +222,7 @@ fun EntryScreen(onClose: () -> Unit, onEditCategories: () -> Unit, vm: EntryView
     val st by vm.state.collectAsStateWithLifecycle()
     val cats by vm.categories.collectAsStateWithLifecycle()
     var showDate by remember { mutableStateOf(false) }
+    var showTime by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
     // 새로 입력할 때는 금액부터 넣으니 계산기를 바로 띄우고, 저장된 내역을 열면 금액을 눌렀을 때만 띄운다.
     var keypadOpen by rememberSaveable { mutableStateOf(vm.isNew) }
@@ -208,7 +243,11 @@ fun EntryScreen(onClose: () -> Unit, onEditCategories: () -> Unit, vm: EntryView
         Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onClose) { Icon(AppIcons.Left, contentDescription = "뒤로", tint = Palette.Sub) }
             Text(
-                if (st.editingId != null) "내역 수정" else "내역 입력",
+                when {
+                    st.fromPendingId != null -> "결제 고쳐서 저장"
+                    st.editingId != null -> "내역 수정"
+                    else -> "내역 입력"
+                },
                 fontSize = 17.sp,
                 fontWeight = FontWeight.Bold,
                 textAlign = TextAlign.Center,
@@ -307,17 +346,27 @@ fun EntryScreen(onClose: () -> Unit, onEditCategories: () -> Unit, vm: EntryView
             }
 
             WhiteCard(Modifier.padding(horizontal = 16.dp), padding = 16.dp) {
-                Row(
-                    Modifier.fillMaxWidth().clickable { showDate = true }.padding(vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
+                Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text("날짜", fontSize = 14.sp, color = Palette.Muted, modifier = Modifier.weight(1f))
                     val dow = st.date.dayOfWeek.getDisplayName(TextStyle.SHORT, Locale.KOREAN)
                     Text(
-                        "${st.date.monthValue}월 ${st.date.dayOfMonth}일 ($dow) " +
-                            "%02d:%02d".format(st.time.hour, st.time.minute),
+                        "${st.date.monthValue}월 ${st.date.dayOfMonth}일 ($dow)",
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Medium,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { showDate = true }
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                    )
+                    Text(
+                        "%02d:%02d".format(st.time.hour, st.time.minute),
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Palette.Bg)
+                            .clickable { showTime = true }
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
                     )
                 }
                 Spacer(Modifier.height(8.dp))
@@ -375,6 +424,22 @@ fun EntryScreen(onClose: () -> Unit, onEditCategories: () -> Unit, vm: EntryView
             },
             dismissButton = { TextButton(onClick = { showDate = false }) { Text("취소") } },
         ) { DatePicker(state = pickerState) }
+    }
+
+    if (showTime) {
+        val timeState = rememberTimePickerState(initialHour = st.time.hour, initialMinute = st.time.minute, is24Hour = true)
+        AlertDialog(
+            onDismissRequest = { showTime = false },
+            title = { Text("시간") },
+            text = { TimePicker(state = timeState) },
+            confirmButton = {
+                TextButton(onClick = {
+                    vm.setTime(LocalTime.of(timeState.hour, timeState.minute))
+                    showTime = false
+                }) { Text("확인") }
+            },
+            dismissButton = { TextButton(onClick = { showTime = false }) { Text("취소") } },
+        )
     }
 
     if (confirmDelete) {

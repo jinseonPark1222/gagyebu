@@ -13,8 +13,13 @@ object DuplicateChecker {
         if (a.cardLast4 != null && b.cardLast4 != null && a.cardLast4 != b.cardLast4) return false
         val gap = Duration.between(a.occurredAt, b.occurredAt).abs().toMinutes()
         if (gap > WINDOW_MINUTES) return false
+        // 가게 이름을 모르는 알림(예: 결제 메일은 '카카오페이'만 나옴)은 금액·시간만 같으면 같은 결제로 본다.
+        if (unknownMerchant(a) || unknownMerchant(b)) return true
         return merchantsCompatible(a.merchant, b.merchant)
     }
+
+    private fun unknownMerchant(p: ParsedPayment): Boolean =
+        p.merchant.isBlank() || (p.issuer != null && MerchantKey.exact(p.merchant) == MerchantKey.exact(p.issuer))
 
     private fun merchantsCompatible(x: String, y: String): Boolean {
         if (x.isBlank() || y.isBlank()) return true
@@ -95,8 +100,11 @@ object BudgetMath {
     fun daysLeft(today: LocalDate): Int = today.lengthOfMonth() - today.dayOfMonth + 1
 
     /** 남은 돈을 남은 날로 나눈 하루 권장 지출 (100원 단위 버림). */
-    fun dailyAllowance(remaining: Long, today: LocalDate): Long =
-        if (remaining <= 0) 0 else (remaining / daysLeft(today)) / 100 * 100
+    fun dailyAllowance(remaining: Long, today: LocalDate): Long = dailyAllowance(remaining, daysLeft(today))
+
+    /** 남은 날을 직접 넣는 버전 (한 달 시작일을 바꾼 경우) */
+    fun dailyAllowance(remaining: Long, daysLeft: Int): Long =
+        if (remaining <= 0) 0 else (remaining / daysLeft.coerceAtLeast(1)) / 100 * 100
 
     /** 예산 대비 사용률 (0~100 이상 가능). 예산이 0이면 0. */
     fun usedPercent(spent: Long, budget: Long): Int =

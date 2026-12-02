@@ -20,7 +20,11 @@ class GagyebuApp : Application() {
     override fun onCreate() {
         super.onCreate()
         repo = Repository(AppDatabase.build(this), Prefs(this))
-        appScope.launch { repo.ensureSeeded() }
+        appScope.launch {
+            repo.ensureSeeded()
+            runCatching { repo.ensureSavingsCategory() }
+            runCatching { repo.runFixedItems() }
+        }
 
         // 내역이나 예산 설정이 바뀔 때마다 예산 알림을 띄울지 확인한다.
         val alerter = BudgetAlerter(this, repo)

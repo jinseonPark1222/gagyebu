@@ -51,7 +51,7 @@ class PaymentListenerService : NotificationListenerService() {
         scope.launch {
             runCatching {
                 val repo = applicationContext.repo
-                val added = repo.onNotification(pkg, label, full, postedAt, trusted)
+                val added = repo.onNotification(pkg, label, full, postedAt, trusted, strictChat = pkg in MESSENGERS)
                 if (added != null && repo.prefs.inboxNotify.value) {
                     InboxNotifier.show(applicationContext, added, repo.pendingCountNow())
                 }
@@ -86,6 +86,16 @@ class PaymentListenerService : NotificationListenerService() {
             "com.instagram.android",
             "com.facebook.orca",
             "com.facebook.katana",
+        )
+
+        /** 친구와 대화하는 메신저. 카드사 알림톡 형식일 때만 결제로 읽는다. */
+        private val MESSENGERS = setOf(
+            "com.kakao.talk",
+            "org.telegram.messenger",
+            "jp.naver.line.android",
+            "com.discord",
+            "com.instagram.android",
+            "com.facebook.orca",
         )
 
         /** 앱 이름에 이런 낱말이 있으면 은행·카드·페이 앱으로 본다. */

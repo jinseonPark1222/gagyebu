@@ -44,6 +44,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.gagyebu.app.core.Periods
 import com.gagyebu.app.data.ChartStyle
 import com.gagyebu.app.data.Kind
 import com.gagyebu.app.data.Time
@@ -58,29 +59,49 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import java.time.YearMonth
 
-data class Slice(val label: String, val emoji: String, val amount: Long, val fraction: Float, val color: Color)
+data class Slice(
+    val label: String,
+    val emoji: String,
+    val amount: Long,
+    val fraction: Float,
+    val color: Color,
+    /** 누르면 볼 카테고리 (미분류는 FILTER_UNCATEGORIZED, '그 밖'은 null) */
+    val catId: Long? = null,
+)
 data class Bar(val label: String, val amount: Long, val current: Boolean)
 
 data class StatsState(
     val month: YearMonth = YearMonth.now(),
+    val startDay: Int = 1,
+    val isCurrent: Boolean = true,
+    val monthSaved: Long = 0,
+    /** 그래프에 보여줄 종류: Kind.EXPENSE 또는 Kind.INCOME */
+    val kind: String = Kind.EXPENSE,
     val total: Long = 0,
     val slices: List<Slice> = emptyList(),
     val bars: List<Bar> = emptyList(),
     val budget: Long = 0,
+    /** 이 달의 수입·지출 합계 (요약 카드용) */
+    val monthIncome: Long = 0,
+    val monthExpense: Long = 0,
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class StatsViewModel(app: Application) : AndroidViewModel(app) {
     private val repo = app.repo
-    private val month = MutableStateFlow(YearMonth.now())
+    private val month = MutableStateFlow(repo.currentPeriod())
+    private val kind = MutableStateFlow(Kind.EXPENSE)
 
-    val state: StateFlow<StatsState> = month.flatMapLatest { ym ->
-        combine(repo.itemsBetween(ym.minusMonths(5), ym), repo.categories, repo.prefs.budget) { items, cats, budget ->
+    val state: StateFlow<StatsState> = combine(month, kind, repo.prefs.monthStartDay) { ym, k, sd -> Triple(ym, k, sd) }.flatMapLatest { (ym, k, sd) ->
+        combine(repo.itemsBetween(ym.minusMonths(5), ym, sd), repo.categories, repo.prefs.budget) { items, cats, budget ->
             val lookup = CategoryLookup(cats)
-            val expenses = items.filter { it.kind == Kind.EXPENSE }
-            val start = Time.monthStart(ym)
-            val end = Time.monthStart(ym.plusMonths(1))
-            val thisMonth = expenses.filter { it.occurredAt in start until end }
+            val saving = repo.savingIds(cats)
+            val start = repo.periodStartMillis(ym, sd)
+            val end = repo.periodEndMillis(ym, sd)
+            val monthAll = items.filter { it.occurredAt in start until end }
+            // 저축은 지출 그래프에서 뺀다
+            val picked = items.filter { it.kind == k && (k == Kind.INCOME || it.categoryId !in saving) }
+            val thisMonth = picked.filter { it.occurredAt in start until end }
 
             // 대분류별 합계 (소분류는 대분류에 합친다)
             val byTop = thisMonth.groupBy { lookup.top(it.categoryId)?.id }
@@ -93,74 +114,114 @@ class StatsViewModel(app: Application) : AndroidViewModel(app) {
             val restSum = byTop.drop(shown.size).sumOf { it.second }
             val slices = shown.mapIndexed { i, (catId, sum) ->
                 val c = lookup[catId]
-                Slice(c?.name ?: "미분류", c?.emoji ?: "❔", sum, sum.toFloat() / total, Palette.Chart[i % Palette.Chart.size])
+                Slice(
+                    c?.name ?: "미분류", c?.emoji ?: "❔", sum, sum.toFloat() / total,
+                    Palette.Chart[i % Palette.Chart.size], catId ?: FILTER_UNCATEGORIZED,
+                )
             } + if (restSum > 0) listOf(Slice("그 밖", "📦", restSum, restSum.toFloat() / total, Palette.ChartOther)) else emptyList()
 
             val bars = (5 downTo 0).map { back ->
                 val m = ym.minusMonths(back.toLong())
-                val s = Time.monthStart(m)
-                val e = Time.monthStart(m.plusMonths(1))
-                Bar("${m.monthValue}월", expenses.filter { it.occurredAt in s until e }.sumOf { it.amount }, back == 0)
+                val s = repo.periodStartMillis(m, sd)
+                val e = repo.periodEndMillis(m, sd)
+                Bar("${m.monthValue}월", picked.filter { it.occurredAt in s until e }.sumOf { it.amount }, back == 0)
             }
-            StatsState(ym, total, slices, bars, budget)
+            StatsState(
+                month = ym,
+                startDay = sd,
+                isCurrent = ym >= repo.currentPeriod(),
+                monthSaved = monthAll.filter { it.kind == Kind.EXPENSE && it.categoryId in saving }.sumOf { it.amount },
+                kind = k,
+                total = total,
+                slices = slices,
+                bars = bars,
+                budget = budget,
+                monthIncome = monthAll.filter { it.kind == Kind.INCOME }.sumOf { it.amount },
+                monthExpense = monthAll.filter { it.kind == Kind.EXPENSE && it.categoryId !in saving }.sumOf { it.amount },
+            )
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), StatsState())
 
     val chartStyle: StateFlow<String> = repo.prefs.chartStyle
     fun setChartStyle(style: String) = repo.prefs.setChartStyle(style)
+    fun setKind(k: String) { kind.value = k }
 
     fun prev() = month.update { it.minusMonths(1) }
-    fun next() = month.update { if (it < YearMonth.now()) it.plusMonths(1) else it }
+    fun next() = month.update { if (it < repo.currentPeriod()) it.plusMonths(1) else it }
 }
 
 @Composable
-fun StatsScreen(vm: StatsViewModel = viewModel()) {
+fun StatsScreen(onOpenHistory: (catId: Long?, period: YearMonth) -> Unit = { _, _ -> }, vm: StatsViewModel = viewModel()) {
     val s by vm.state.collectAsStateWithLifecycle()
     val style by vm.chartStyle.collectAsStateWithLifecycle()
+    val isIncome = s.kind == Kind.INCOME
+    val word = if (isIncome) "수입" else "지출"
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         ScreenTitle("통계") {
             IconButton(onClick = vm::prev) { Icon(AppIcons.Left, contentDescription = "이전 달", tint = Palette.Muted) }
-            Text("${s.month.year % 100}년 ${s.month.monthValue}월", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-            IconButton(onClick = vm::next, enabled = s.month < YearMonth.now()) {
+            Text(Periods.label(s.month, s.startDay), fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            IconButton(onClick = vm::next, enabled = !s.isCurrent) {
                 Icon(AppIcons.Right, contentDescription = "다음 달", tint = Palette.Muted)
             }
         }
 
+        MonthSummary(s)
+        Spacer(Modifier.height(12.dp))
+        TwoWayToggle(
+            left = "지출",
+            right = "수입",
+            leftSelected = !isIncome,
+            onLeft = { vm.setKind(Kind.EXPENSE) },
+            onRight = { vm.setKind(Kind.INCOME) },
+            modifier = Modifier.padding(horizontal = 16.dp),
+        )
+        Spacer(Modifier.height(12.dp))
+
         WhiteCard(Modifier.padding(horizontal = 16.dp), padding = 16.dp) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("카테고리별 지출", fontSize = 16.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                Text("카테고리별 $word", fontSize = 16.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                 ChartStyleSelector(style, vm::setChartStyle)
             }
             if (s.total > 0 && style != ChartStyle.DONUT) {
                 Spacer(Modifier.height(4.dp))
-                Text("총 지출 ${won(s.total)}", fontSize = 13.sp, color = Palette.Muted)
+                Text("총 $word ${won(s.total)}", fontSize = 13.sp, color = Palette.Muted)
             }
             Spacer(Modifier.height(12.dp))
             if (s.total <= 0) {
-                Text("이 달에 저장한 지출이 아직 없어요.", fontSize = 13.sp, color = Palette.Muted)
+                Text("이 달에 저장한 ${word}이 아직 없어요.", fontSize = 13.sp, color = Palette.Muted)
             } else if (style == ChartStyle.BAR) {
-                CategoryBars(s.slices)
+                CategoryBars(s.slices) { onOpenHistory(it, s.month) }
             } else {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    PieChart(s.slices, s.total, donut = style != ChartStyle.PIE)
+                    PieChart(s.slices, s.total, donut = style != ChartStyle.PIE, centerLabel = "총 $word")
                     Spacer(Modifier.width(14.dp))
-                    Legend(s.slices, Modifier.weight(1f))
+                    Legend(s.slices, Modifier.weight(1f)) { onOpenHistory(it, s.month) }
                 }
+            }
+            if (s.total > 0) {
+                Spacer(Modifier.height(10.dp))
+                Text("카테고리를 누르면 그 내역만 볼 수 있어요", fontSize = 12.sp, color = Palette.Muted)
             }
         }
 
         Spacer(Modifier.height(12.dp))
         WhiteCard(Modifier.padding(horizontal = 16.dp), padding = 16.dp) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("월별 지출", fontSize = 16.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                if (s.budget > 0) Text("- - 예산 ${manwon(s.budget)} 원", fontSize = 12.sp, color = Palette.Orange)
+                Text("월별 $word", fontSize = 16.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                if (!isIncome && s.budget > 0) Text("- - 예산 ${manwon(s.budget)} 원", fontSize = 12.sp, color = Palette.Orange)
             }
             Spacer(Modifier.height(12.dp))
-            MonthBars(s.bars, s.budget)
-            if (s.month == YearMonth.now()) {
+            MonthBars(
+                s.bars,
+                budget = if (isIncome) 0 else s.budget,
+                strong = if (isIncome) Palette.Blue else Palette.Teal,
+                soft = if (isIncome) Palette.BlueSoft2 else Palette.BarSoft,
+                labelColor = if (isIncome) Palette.Blue else Palette.TealDark,
+            )
+            if (s.isCurrent) {
                 Spacer(Modifier.height(8.dp))
-                Text("이번 달은 오늘까지 쓴 금액이에요.", fontSize = 12.sp, color = Palette.Muted)
+                Text(if (isIncome) "이번 달은 오늘까지 받은 금액이에요." else "이번 달은 오늘까지 쓴 금액이에요.", fontSize = 12.sp, color = Palette.Muted)
             }
         }
         Spacer(Modifier.height(24.dp))
@@ -192,7 +253,7 @@ private fun ChartStyleSelector(selected: String, onPick: (String) -> Unit) {
 }
 
 @Composable
-private fun PieChart(slices: List<Slice>, total: Long, donut: Boolean) {
+private fun PieChart(slices: List<Slice>, total: Long, donut: Boolean, centerLabel: String = "총 지출") {
     val desc = slices.joinToString(", ") { "${it.label} ${Math.round(it.fraction * 100)}%" }
     Box(Modifier.size(136.dp).semantics { contentDescription = "카테고리별 지출 비율: $desc" }, contentAlignment = Alignment.Center) {
         Canvas(Modifier.size(136.dp)) {
@@ -241,7 +302,7 @@ private fun PieChart(slices: List<Slice>, total: Long, donut: Boolean) {
         }
         if (donut) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text("총 지출", fontSize = 11.sp, color = Palette.Muted)
+                Text(centerLabel, fontSize = 11.sp, color = Palette.Muted)
                 Text(won(total), fontSize = 14.sp, fontWeight = FontWeight.Bold)
             }
         }
@@ -249,10 +310,16 @@ private fun PieChart(slices: List<Slice>, total: Long, donut: Boolean) {
 }
 
 @Composable
-private fun Legend(slices: List<Slice>, modifier: Modifier = Modifier) {
-    Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+private fun Legend(slices: List<Slice>, modifier: Modifier = Modifier, onPick: (Long) -> Unit = {}) {
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
         slices.forEach { sl ->
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(enabled = sl.catId != null) { sl.catId?.let(onPick) }
+                    .padding(vertical = 3.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 Box(Modifier.size(8.dp).clip(CircleShape).background(sl.color))
                 Spacer(Modifier.width(6.dp))
                 Text("${sl.emoji} ${sl.label}", fontSize = 13.sp, modifier = Modifier.weight(1f), maxLines = 1)
@@ -270,11 +337,16 @@ private fun Legend(slices: List<Slice>, modifier: Modifier = Modifier) {
 
 /** 막대 모양: 카테고리마다 가로 막대. 가장 많이 쓴 카테고리가 꽉 찬 막대가 된다. */
 @Composable
-private fun CategoryBars(slices: List<Slice>) {
+private fun CategoryBars(slices: List<Slice>, onPick: (Long) -> Unit = {}) {
     val maxFraction = slices.maxOf { it.fraction }.coerceAtLeast(0.0001f)
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         slices.forEach { sl ->
-            Column {
+            Column(
+                Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(enabled = sl.catId != null) { sl.catId?.let(onPick) }
+                    .padding(vertical = 4.dp)
+            ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("${sl.emoji} ${sl.label}", fontSize = 14.sp, modifier = Modifier.weight(1f), maxLines = 1)
                     Text(won(sl.amount), fontSize = 12.sp, color = Palette.Muted)
@@ -301,7 +373,13 @@ private fun CategoryBars(slices: List<Slice>) {
 }
 
 @Composable
-private fun MonthBars(bars: List<Bar>, budget: Long) {
+private fun MonthBars(
+    bars: List<Bar>,
+    budget: Long,
+    strong: Color = Palette.Teal,
+    soft: Color = Palette.BarSoft,
+    labelColor: Color = Palette.TealDark,
+) {
     val maxValue = maxOf(budget, bars.maxOfOrNull { it.amount } ?: 0L, 1L)
     val chartHeight = 120.dp
     Box(Modifier.fillMaxWidth()) {
@@ -313,7 +391,7 @@ private fun MonthBars(bars: List<Bar>, budget: Long) {
                         modifier = Modifier.height(16.dp),
                         fontSize = 11.sp,
                         fontWeight = if (b.current) FontWeight.Bold else FontWeight.Normal,
-                        color = if (b.current) Palette.TealDark else Palette.Muted,
+                        color = if (b.current) labelColor else Palette.Muted,
                     )
                     Spacer(Modifier.height(4.dp))
                     Box(Modifier.height(chartHeight).fillMaxWidth(), contentAlignment = Alignment.BottomCenter) {
@@ -323,7 +401,7 @@ private fun MonthBars(bars: List<Bar>, budget: Long) {
                                 .fillMaxWidth()
                                 .height(chartHeight * (b.amount.coerceAtLeast(0).toFloat() / maxValue))
                                 .clip(RoundedCornerShape(topStart = 6.dp, topEnd = 6.dp, bottomStart = 2.dp, bottomEnd = 2.dp))
-                                .background(if (b.current) Palette.Teal else Palette.BarSoft)
+                                .background(if (b.current) strong else soft)
                         )
                     }
                     Spacer(Modifier.height(4.dp))
@@ -352,3 +430,37 @@ private fun MonthBars(bars: List<Bar>, budget: Long) {
     }
 }
 
+
+/** 이 달의 수입 · 지출 · 남은 돈 */
+@Composable
+private fun MonthSummary(s: StatsState) {
+    val left = s.monthIncome - s.monthExpense - s.monthSaved
+    WhiteCard(Modifier.padding(horizontal = 16.dp), padding = 16.dp) {
+        Row {
+            SummaryCell("수입", "+" + won(s.monthIncome), Palette.Blue, Modifier.weight(1f))
+            SummaryCell("지출", won(s.monthExpense), Palette.Ink, Modifier.weight(1f))
+            SummaryCell("저축", won(s.monthSaved), Palette.TealDark, Modifier.weight(1f))
+        }
+        Spacer(Modifier.height(12.dp))
+        Box(Modifier.fillMaxWidth().height(1.dp).background(Palette.Line))
+        Spacer(Modifier.height(10.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("수입 − 지출 − 저축", fontSize = 13.sp, color = Palette.Muted, modifier = Modifier.weight(1f))
+            Text(
+                (if (left < 0) "−" else "") + won(kotlin.math.abs(left)),
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Bold,
+                color = if (left < 0) Palette.Orange else Palette.Ink,
+            )
+        }
+    }
+}
+
+@Composable
+private fun SummaryCell(label: String, value: String, color: Color, modifier: Modifier) {
+    Column(modifier) {
+        Text(label, fontSize = 12.sp, color = Palette.Muted)
+        Spacer(Modifier.height(2.dp))
+        Text(value, fontSize = 15.sp, fontWeight = FontWeight.Bold, color = color, maxLines = 1)
+    }
+}

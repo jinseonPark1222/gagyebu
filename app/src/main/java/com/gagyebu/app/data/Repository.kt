@@ -6,7 +6,11 @@ import com.gagyebu.app.core.DuplicateChecker
 import com.gagyebu.app.core.MerchantKey
 import com.gagyebu.app.core.ParsedPayment
 import com.gagyebu.app.core.PaymentParser
+import com.gagyebu.app.core.Periods
 import com.gagyebu.app.core.TxType
+import androidx.room.withTransaction
+import org.json.JSONArray
+import org.json.JSONObject
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -14,7 +18,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.time.Instant
+import java.time.LocalDate
 import java.time.LocalDateTime
+import java.time.LocalTime
 import java.time.YearMonth
 import java.time.ZoneId
 
@@ -88,6 +94,73 @@ class Prefs(context: Context) {
         sp.edit { putString("chart_style", style) }
         _chartStyle.value = style
     }
+
+    // ----- 한 달 시작일 (1~28) -----
+
+    private val _startDay = MutableStateFlow(Periods.clampDay(sp.getInt("month_start_day", 1)))
+    val monthStartDay: StateFlow<Int> = _startDay
+
+    fun setMonthStartDay(day: Int) {
+        val d = Periods.clampDay(day)
+        sp.edit { putInt("month_start_day", d) }
+        _startDay.value = d
+    }
+
+    // ----- 고정지출·고정수입 -----
+
+    private val _fixed = MutableStateFlow(ExtrasJson.fixedFromJson(sp.getString("fixed_items", null)))
+    val fixedItems: StateFlow<List<FixedItem>> = _fixed
+
+    fun setFixedItems(list: List<FixedItem>) {
+        sp.edit { putString("fixed_items", ExtrasJson.fixedToJson(list)) }
+        _fixed.value = list
+    }
+
+    // ----- 저축 -----
+
+    private val _goals = MutableStateFlow(ExtrasJson.goalsFromJson(sp.getString("savings_goals", null)))
+    val savingsGoals: StateFlow<List<SavingsGoal>> = _goals
+
+    fun setSavingsGoals(list: List<SavingsGoal>) {
+        sp.edit { putString("savings_goals", ExtrasJson.goalsToJson(list)) }
+        _goals.value = list
+    }
+
+    /** '저축' 대분류 카테고리 id (-1 = 아직 없음) */
+    var savingsParentId: Long
+        get() = sp.getLong("savings_parent_id", -1L)
+        set(value) = sp.edit { putLong("savings_parent_id", value) }
+
+    // ----- 백업 -----
+
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("budget", budget.value)
+        put("blocked", JSONArray(blockedSources.value.toList()))
+        put("alertEnabled", alertEnabled.value)
+        put("alertThreshold", alertThreshold.value)
+        put("inboxNotify", inboxNotify.value)
+        put("chartStyle", chartStyle.value)
+        put("monthStartDay", monthStartDay.value)
+        put("fixed", ExtrasJson.fixedToJson(fixedItems.value))
+        put("goals", ExtrasJson.goalsToJson(savingsGoals.value))
+        put("savingsParentId", savingsParentId)
+    }
+
+    fun restore(o: JSONObject) {
+        setBudget(o.optLong("budget", 0L))
+        val blockedArr = o.optJSONArray("blocked") ?: JSONArray()
+        val blocked = (0 until blockedArr.length()).map { blockedArr.getString(it) }.toSet()
+        sp.edit { putStringSet("blocked_sources", blocked) }
+        _blocked.value = blocked
+        setAlertEnabled(o.optBoolean("alertEnabled", true))
+        setAlertThreshold(o.optInt("alertThreshold", 80))
+        setInboxNotify(o.optBoolean("inboxNotify", true))
+        setChartStyle(o.optString("chartStyle", ChartStyle.DONUT))
+        setMonthStartDay(o.optInt("monthStartDay", 1))
+        setFixedItems(ExtrasJson.fixedFromJson(o.optString("fixed", "")))
+        setSavingsGoals(ExtrasJson.goalsFromJson(o.optString("goals", "")))
+        savingsParentId = o.optLong("savingsParentId", -1L)
+    }
 }
 
 /** 통계의 카테고리 그래프 모양 */
@@ -102,7 +175,11 @@ object Time {
     fun toMillis(t: LocalDateTime): Long = t.atZone(zone).toInstant().toEpochMilli()
     fun toLocal(millis: Long): LocalDateTime = LocalDateTime.ofInstant(Instant.ofEpochMilli(millis), zone)
     fun monthStart(ym: YearMonth): Long = ym.atDay(1).atStartOfDay(zone).toInstant().toEpochMilli()
+    fun dayStart(d: LocalDate): Long = d.atStartOfDay(zone).toInstant().toEpochMilli()
 }
+
+/** 고정지출로 대기함에 올린 항목의 출처 표시 */
+const val FIXED_SOURCE = "gagyebu.fixed"
 
 class Repository(private val db: AppDatabase, val prefs: Prefs) {
 
@@ -112,25 +189,53 @@ class Repository(private val db: AppDatabase, val prefs: Prefs) {
     val changes = MutableSharedFlow<Unit>(extraBufferCapacity = 8)
     fun requestBudgetCheck() { changes.tryEmit(Unit) }
 
-    suspend fun monthSpent(ym: YearMonth): Long =
-        db.ledger().sumExpense(Time.monthStart(ym), Time.monthStart(ym.plusMonths(1)))
+    // ---------- 한 달 기간 (시작일 설정 반영) ----------
 
-    /** 예산이나 알림 설정을 바꾸면 이번 달 알림 기록을 지우고 다시 계산한다. */
+    fun startDay(): Int = prefs.monthStartDay.value
+
+    /** 오늘이 속한 기간 */
+    fun currentPeriod(): YearMonth = Periods.current(LocalDate.now(), startDay())
+
+    fun periodStartMillis(ym: YearMonth, startDay: Int = startDay()): Long = Time.dayStart(Periods.start(ym, startDay))
+    fun periodEndMillis(ym: YearMonth, startDay: Int = startDay()): Long = Time.dayStart(Periods.endExclusive(ym, startDay))
+
+    /** '저축' 대분류와 그 소분류 id. 이 카테고리로 저장한 돈은 지출 합계에서 뺀다. */
+    fun savingIds(cats: List<Category>): Set<Long> {
+        val parent = prefs.savingsParentId
+        if (parent <= 0) return emptySet()
+        return cats.filter { it.id == parent || it.parentId == parent }.map { it.id }.toSet()
+    }
+
+    /** 기간 동안 쓴 돈 (저축 빼고, 승인 취소는 빼서 계산) */
+    suspend fun periodSpent(ym: YearMonth): Long {
+        val saving = savingIds(db.categories().all())
+        return db.ledger().rangeList(periodStartMillis(ym), periodEndMillis(ym))
+            .filter { it.kind == Kind.EXPENSE && it.categoryId !in saving }
+            .sumOf { it.amount }
+    }
+
+    /** 예산이나 알림 설정을 바꾸면 이번 기간 알림 기록을 지우고 다시 계산한다. */
     fun setBudget(value: Long) {
         prefs.setBudget(value)
-        prefs.setAlertLevelSent(YearMonth.now(), 0)
+        prefs.setAlertLevelSent(currentPeriod(), 0)
         requestBudgetCheck()
     }
 
     fun setAlertEnabled(on: Boolean) {
         prefs.setAlertEnabled(on)
-        prefs.setAlertLevelSent(YearMonth.now(), 0)
+        prefs.setAlertLevelSent(currentPeriod(), 0)
         requestBudgetCheck()
     }
 
     fun setAlertThreshold(percent: Int) {
         prefs.setAlertThreshold(percent)
-        prefs.setAlertLevelSent(YearMonth.now(), 0)
+        prefs.setAlertLevelSent(currentPeriod(), 0)
+        requestBudgetCheck()
+    }
+
+    fun setMonthStartDay(day: Int) {
+        prefs.setMonthStartDay(day)
+        prefs.setAlertLevelSent(currentPeriod(), 0)
         requestBudgetCheck()
     }
 
@@ -142,12 +247,13 @@ class Repository(private val db: AppDatabase, val prefs: Prefs) {
 
     fun recent(limit: Int = 30): Flow<List<LedgerItem>> = db.ledger().observeRecent(limit)
 
-    fun monthItems(ym: YearMonth): Flow<List<LedgerItem>> =
-        db.ledger().observeRange(Time.monthStart(ym), Time.monthStart(ym.plusMonths(1)))
+    /** 한 기간(시작일 반영)의 내역 */
+    fun monthItems(ym: YearMonth, startDay: Int = startDay()): Flow<List<LedgerItem>> =
+        db.ledger().observeRange(periodStartMillis(ym, startDay), periodEndMillis(ym, startDay))
 
-    /** from월 1일부터 to월 말일까지. */
-    fun itemsBetween(from: YearMonth, to: YearMonth): Flow<List<LedgerItem>> =
-        db.ledger().observeRange(Time.monthStart(from), Time.monthStart(to.plusMonths(1)))
+    /** from 기간 첫날부터 to 기간 마지막 날까지 */
+    fun itemsBetween(from: YearMonth, to: YearMonth, startDay: Int = startDay()): Flow<List<LedgerItem>> =
+        db.ledger().observeRange(periodStartMillis(from, startDay), periodEndMillis(to, startDay))
 
     // ---------- 알림 → 대기함 ----------
 
@@ -162,9 +268,10 @@ class Repository(private val db: AppDatabase, val prefs: Prefs) {
         text: String,
         postedAt: Long,
         trustedSource: String? = null,
+        strictChat: Boolean = false,
     ): PendingPayment? {
         if (pkg in prefs.blockedSources.value) return null
-        val parsed = PaymentParser.parse(text, Time.toLocal(postedAt), trustedSource) ?: return null
+        val parsed = PaymentParser.parse(text, Time.toLocal(postedAt), trustedSource, strictChat) ?: return null
         return inboxLock.withLock { addParsed(parsed, pkg, label, text) }
     }
 
@@ -188,6 +295,8 @@ class Repository(private val db: AppDatabase, val prefs: Prefs) {
             return null
         }
         val kind = if (parsed.type == TxType.INCOME) Kind.INCOME else Kind.EXPENSE
+        // 고정지출과 금액이 같고 그 날짜 무렵이면 고정지출의 카테고리를 쓰고, 미리 올려둔 고정지출 항목은 치운다.
+        val fixed = matchFixed(parsed.amount, kind, parsed.occurredAt.toLocalDate())
         val row = PendingPayment(
             amount = parsed.amount,
             txType = parsed.type.name,
@@ -198,10 +307,248 @@ class Repository(private val db: AppDatabase, val prefs: Prefs) {
             sourcePackage = pkg,
             sourceLabel = label,
             rawText = text,
-            suggestedCategoryId = suggestCategory(parsed.merchant, kind),
+            suggestedCategoryId = suggestCategory(parsed.merchant, kind) ?: fixed?.categoryId,
         )
         val id = db.pending().insert(row)
         return row.copy(id = id)
+    }
+
+    // ---------- 고정지출·고정수입 ----------
+
+    private fun ymKey(ym: YearMonth) = ym.toString()
+
+    /**
+     * 금액·종류가 같고 정한 날 ±3일 안의 고정 항목을 찾는다. 찾으면 그 달은 처리한 것으로 표시하고,
+     * 미리 대기함에 올려둔 고정 항목이 있으면 버린다(실제 알림이 왔으니까).
+     */
+    private suspend fun matchFixed(amount: Long, kind: String, date: LocalDate): FixedItem? {
+        val ym = YearMonth.from(date)
+        val f = prefs.fixedItems.value.firstOrNull {
+            it.active && it.amount == amount && it.kind == kind &&
+                kotlin.math.abs(java.time.temporal.ChronoUnit.DAYS.between(it.dueDate(ym), date)) <= 3
+        } ?: return null
+        val due = f.dueDate(ym)
+        db.pending().inWindow(Time.dayStart(due.minusDays(3)), Time.dayStart(due.plusDays(4)))
+            .filter { it.sourcePackage == FIXED_SOURCE && it.status == PendingStatus.PENDING && it.amount == amount }
+            .forEach { db.pending().update(it.copy(status = PendingStatus.DISCARDED)) }
+        prefs.setFixedItems(prefs.fixedItems.value.map { if (it.id == f.id) it.copy(lastMonth = ymKey(ym)) else it })
+        return f
+    }
+
+    /**
+     * 정한 날이 지난 고정 항목을 대기함에 올린다. 그 무렵 같은 금액의 결제가 이미 있으면 올리지 않는다.
+     * 앱을 켤 때와 홈 화면을 열 때 부른다.
+     */
+    suspend fun runFixedItems(today: LocalDate = LocalDate.now()): Int = inboxLock.withLock {
+        val ym = YearMonth.from(today)
+        var added = 0
+        val updated = prefs.fixedItems.value.map { f ->
+            val due = f.dueDate(ym)
+            if (!f.active || f.lastMonth == ymKey(ym) || today.isBefore(due)) return@map f
+            val from = Time.dayStart(due.minusDays(3))
+            val to = Time.dayStart(due.plusDays(4))
+            val already = db.pending().inWindow(from, to).any {
+                it.amount == f.amount && (if (it.txType == TxType.INCOME.name) Kind.INCOME else Kind.EXPENSE) == f.kind
+            } || db.ledger().rangeList(from, to).any { it.amount == f.amount && it.kind == f.kind }
+            if (!already) {
+                db.pending().insert(
+                    PendingPayment(
+                        amount = f.amount,
+                        txType = if (f.kind == Kind.INCOME) TxType.INCOME.name else TxType.EXPENSE.name,
+                        merchant = f.name,
+                        occurredAt = Time.toMillis(LocalDateTime.of(due, LocalTime.of(9, 0))),
+                        issuer = null,
+                        cardLast4 = null,
+                        sourcePackage = FIXED_SOURCE,
+                        sourceLabel = if (f.kind == Kind.INCOME) "고정수입" else "고정지출",
+                        rawText = "고정: ${f.name}",
+                        suggestedCategoryId = f.categoryId,
+                    )
+                )
+                added++
+            }
+            f.copy(lastMonth = ymKey(ym))
+        }
+        if (updated != prefs.fixedItems.value) prefs.setFixedItems(updated)
+        added
+    }
+
+    fun saveFixed(item: FixedItem) {
+        val list = prefs.fixedItems.value
+        val next = if (item.id == 0L) {
+            // 이번 달 날짜가 이미 지났으면 이번 달 것은 이미 냈다고 보고 다음 달부터 올린다
+            val ym = YearMonth.now()
+            val passed = !LocalDate.now().isBefore(item.dueDate(ym))
+            list + item.copy(id = (list.maxOfOrNull { it.id } ?: 0L) + 1, lastMonth = if (passed) ymKey(ym) else null)
+        } else {
+            list.map { if (it.id == item.id) item else it }
+        }
+        prefs.setFixedItems(next)
+    }
+
+    fun deleteFixed(id: Long) = prefs.setFixedItems(prefs.fixedItems.value.filterNot { it.id == id })
+
+    // ---------- 저축 ----------
+
+    /** '저축' 대분류가 없으면 만든다. */
+    suspend fun ensureSavingsCategory(): Long {
+        val known = prefs.savingsParentId
+        val existing = if (known > 0) db.categories().get(known) else null
+        if (existing != null && !existing.archived) return existing.id
+        val byName = db.categories().all().firstOrNull {
+            it.kind == Kind.EXPENSE && it.parentId == null && !it.archived && it.name == "저축"
+        }
+        val id = byName?.id ?: addCategory("저축", "🐷", Kind.EXPENSE)
+        prefs.savingsParentId = id
+        return id
+    }
+
+    /** 저축 목표 추가: '저축' 아래 소분류를 함께 만든다. */
+    suspend fun addSavingsGoal(name: String, emoji: String, start: LocalDate, target: Long) {
+        val parent = ensureSavingsCategory()
+        val catId = addCategory(name, emoji, Kind.EXPENSE, parent)
+        val list = prefs.savingsGoals.value
+        prefs.setSavingsGoals(list + SavingsGoal((list.maxOfOrNull { it.id } ?: 0L) + 1, name, emoji, start, target, catId))
+    }
+
+    suspend fun updateSavingsGoal(g: SavingsGoal) {
+        prefs.setSavingsGoals(prefs.savingsGoals.value.map { if (it.id == g.id) g else it })
+        db.categories().get(g.categoryId)?.let { db.categories().update(it.copy(name = g.name, emoji = g.emoji)) }
+    }
+
+    /** 목표만 지운다. 그동안 모은 내역은 '저축'에 그대로 남는다. */
+    suspend fun deleteSavingsGoal(g: SavingsGoal) {
+        prefs.setSavingsGoals(prefs.savingsGoals.value.filterNot { it.id == g.id })
+        db.categories().get(g.categoryId)?.let { db.categories().update(it.copy(archived = true)) }
+    }
+
+    /** 저축으로 저장한 모든 내역 (목표별 합계 계산용) */
+    fun savingItems(): Flow<List<LedgerItem>> = db.ledger().observeRange(0L, Long.MAX_VALUE)
+
+    // ---------- 백업·내보내기 ----------
+
+    suspend fun exportBackupJson(): String {
+        val o = JSONObject()
+        o.put("app", "gagyebu")
+        o.put("version", 1)
+        o.put("exportedAt", LocalDateTime.now().toString())
+        o.put("categories", JSONArray().apply {
+            db.categories().all().forEach { c ->
+                put(JSONObject().apply {
+                    put("id", c.id); put("name", c.name); put("emoji", c.emoji); put("kind", c.kind)
+                    put("parentId", c.parentId ?: -1L); put("sortOrder", c.sortOrder); put("archived", c.archived)
+                })
+            }
+        })
+        o.put("ledger", JSONArray().apply {
+            db.ledger().all().forEach { i ->
+                put(JSONObject().apply {
+                    put("id", i.id); put("kind", i.kind); put("amount", i.amount); put("categoryId", i.categoryId ?: -1L)
+                    put("merchant", i.merchant); put("memo", i.memo); put("occurredAt", i.occurredAt)
+                    put("pendingId", i.pendingId ?: -1L); put("createdAt", i.createdAt)
+                })
+            }
+        })
+        o.put("pending", JSONArray().apply {
+            db.pending().all().forEach { p ->
+                put(JSONObject().apply {
+                    put("id", p.id); put("amount", p.amount); put("txType", p.txType); put("merchant", p.merchant)
+                    put("occurredAt", p.occurredAt); put("issuer", p.issuer ?: ""); put("cardLast4", p.cardLast4 ?: "")
+                    put("sourcePackage", p.sourcePackage); put("sourceLabel", p.sourceLabel); put("rawText", p.rawText)
+                    put("mergedCount", p.mergedCount); put("mergedLabels", p.mergedLabels)
+                    put("suggestedCategoryId", p.suggestedCategoryId ?: -1L); put("status", p.status); put("receivedAt", p.receivedAt)
+                })
+            }
+        })
+        o.put("rules", JSONArray().apply {
+            db.rules().all().forEach { r ->
+                put(JSONObject().apply { put("key", r.key); put("categoryId", r.categoryId); put("updatedAt", r.updatedAt) })
+            }
+        })
+        o.put("prefs", prefs.toJson())
+        return o.toString()
+    }
+
+    /** 백업 파일로 지금 데이터를 통째로 바꾼다. 형식이 맞지 않으면 예외. */
+    suspend fun importBackupJson(json: String) {
+        val o = JSONObject(json)
+        require(o.optString("app") == "gagyebu") { "가계부 백업 파일이 아니에요" }
+        fun JSONObject.optId(name: String): Long? = optLong(name, -1L).takeIf { it > 0 }
+        fun arr(name: String): List<JSONObject> {
+            val a = o.optJSONArray(name) ?: JSONArray()
+            return (0 until a.length()).map { a.getJSONObject(it) }
+        }
+        val cats = arr("categories").map { c ->
+            Category(
+                id = c.getLong("id"), name = c.getString("name"), emoji = c.getString("emoji"), kind = c.getString("kind"),
+                parentId = c.optId("parentId"), sortOrder = c.optInt("sortOrder"), archived = c.optBoolean("archived"),
+            )
+        }
+        val items = arr("ledger").map { i ->
+            LedgerItem(
+                id = i.getLong("id"), kind = i.getString("kind"), amount = i.getLong("amount"), categoryId = i.optId("categoryId"),
+                merchant = i.optString("merchant"), memo = i.optString("memo"), occurredAt = i.getLong("occurredAt"),
+                pendingId = i.optId("pendingId"), createdAt = i.optLong("createdAt", System.currentTimeMillis()),
+            )
+        }
+        val pend = arr("pending").map { p ->
+            PendingPayment(
+                id = p.getLong("id"), amount = p.getLong("amount"), txType = p.getString("txType"), merchant = p.optString("merchant"),
+                occurredAt = p.getLong("occurredAt"), issuer = p.optString("issuer").ifBlank { null },
+                cardLast4 = p.optString("cardLast4").ifBlank { null }, sourcePackage = p.optString("sourcePackage"),
+                sourceLabel = p.optString("sourceLabel"), rawText = p.optString("rawText"), mergedCount = p.optInt("mergedCount"),
+                mergedLabels = p.optString("mergedLabels"), suggestedCategoryId = p.optId("suggestedCategoryId"),
+                status = p.optString("status", PendingStatus.PENDING), receivedAt = p.optLong("receivedAt"),
+            )
+        }
+        val rules = arr("rules").map { r -> MerchantRule(r.getString("key"), r.getLong("categoryId"), r.optLong("updatedAt")) }
+
+        db.withTransaction {
+            db.ledger().deleteAll()
+            db.pending().deleteAll()
+            db.rules().deleteAll()
+            db.categories().deleteAll()
+            db.categories().insertAll(cats)
+            db.ledger().insertAll(items)
+            db.pending().insertAll(pend)
+            db.rules().insertAll(rules)
+        }
+        o.optJSONObject("prefs")?.let { prefs.restore(it) }
+        requestBudgetCheck()
+    }
+
+    /** 엑셀에서 열 수 있는 CSV (한글이 깨지지 않게 맨 앞에 BOM) */
+    suspend fun exportCsv(): String {
+        val cats = db.categories().all().associateBy { it.id }
+        val fmtDate = java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd")
+        val fmtTime = java.time.format.DateTimeFormatter.ofPattern("HH:mm")
+        fun esc(v: String) = if (v.any { it == ',' || it == '"' || it == '\n' }) "\"" + v.replace("\"", "\"\"") + "\"" else v
+        val sb = StringBuilder("\uFEFF")
+        sb.append("날짜,시간,구분,대분류,소분류,사용처,금액,메모\n")
+        db.ledger().all().sortedBy { it.occurredAt }.forEach { i ->
+            val t = Time.toLocal(i.occurredAt)
+            val c = i.categoryId?.let { cats[it] }
+            val parent = c?.parentId?.let { cats[it] }
+            val top = parent ?: c
+            val sub = if (parent != null) c else null
+            sb.append(listOf(
+                t.format(fmtDate), t.format(fmtTime), if (i.kind == Kind.INCOME) "수입" else "지출",
+                top?.name ?: "미분류", sub?.name ?: "", i.merchant, i.amount.toString(), i.memo,
+            ).joinToString(",") { esc(it) }).append("\n")
+        }
+        return sb.toString()
+    }
+
+    // ---------- 대기함에서 고쳐서 저장 ----------
+
+    suspend fun getPending(id: Long): PendingPayment? = db.pending().get(id)
+
+    /** 내역 입력 화면에서 고친 내용으로 저장하고, 대기함 항목은 저장됨으로 표시한다. */
+    suspend fun savePendingAs(pendingId: Long, item: LedgerItem) {
+        db.ledger().insert(item.copy(id = 0L, pendingId = pendingId))
+        db.pending().get(pendingId)?.let { db.pending().update(it.copy(status = PendingStatus.SAVED)) }
+        if (item.categoryId != null) rememberMerchant(item.merchant, item.categoryId)
+        requestBudgetCheck()
     }
 
     suspend fun pendingCountNow(): Int = db.pending().countPending()
@@ -251,14 +598,21 @@ class Repository(private val db: AppDatabase, val prefs: Prefs) {
         requestBudgetCheck()
     }
 
-    /** choices: 사용자가 카드에서 고른 카테고리. 없으면 추천 카테고리(없으면 미분류). */
-    suspend fun saveAllPending(choices: Map<Long, Long>) {
+    /**
+     * 카테고리가 정해진 결제만 한꺼번에 저장한다 (고른 것 또는 추천된 것).
+     * skip: 저장하지 않을 결제 (예: 내 계좌끼리 옮긴 돈). 돌려주는 값: 저장한 건수.
+     */
+    suspend fun saveAllPending(choices: Map<Long, Long>, skip: Set<Long> = emptySet()): Int =
         inboxLock.withLock {
+            var n = 0
             db.pending().allPending().forEach { p ->
-                savePending(p, choices[p.id] ?: p.suggestedCategoryId)
+                if (p.id in skip) return@forEach
+                val cat = choices[p.id] ?: p.suggestedCategoryId ?: return@forEach
+                savePending(p, cat)
+                n++
             }
+            n
         }
-    }
 
     suspend fun discardPending(p: PendingPayment) =
         db.pending().update(p.copy(status = PendingStatus.DISCARDED))

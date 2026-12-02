@@ -30,6 +30,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.Typography
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -46,13 +47,18 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.addPathNodes
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import com.gagyebu.app.R
 import com.gagyebu.app.data.Category
 import com.gagyebu.app.repo
 import com.gagyebu.app.notify.PaymentListenerService
@@ -80,6 +86,7 @@ object Palette {
     val Orange = Color(0xFFC2540A)
     val OrangeSoft = Color(0xFFFBEDE3)
     val BarSoft = Color(0xFFB9DDD4)
+    val BlueSoft2 = Color(0xFFC3D3F3)
 
     /** 원 그래프 조각 색. 순서대로 쓴다. 마지막은 '기타'용 회색. */
     val Chart = listOf(
@@ -88,9 +95,44 @@ object Palette {
     val ChartOther = Color(0xFFA3ACB6)
 }
 
+/** 한글 화면용 글꼴 Pretendard (SIL OFL 1.1, assets/licenses/pretendard-OFL.txt) */
+val Pretendard = FontFamily(
+    Font(R.font.pretendard_regular, FontWeight.Normal),
+    Font(R.font.pretendard_medium, FontWeight.Medium),
+    Font(R.font.pretendard_semibold, FontWeight.SemiBold),
+    Font(R.font.pretendard_bold, FontWeight.Bold),
+)
+
+/**
+ * 기본 글자 스타일은 영어 기준이라 한글에는 자간이 넓고 줄 간격이 고정돼 있다.
+ * 자간을 살짝 좁히고, 줄 간격은 글자 크기에 비례(1.4배)하게 바꾼다.
+ */
+private fun TextStyle.korean() = copy(fontFamily = Pretendard, letterSpacing = (-0.01).em, lineHeight = 1.4.em)
+
+private val AppTypography = Typography().let { t ->
+    Typography(
+        displayLarge = t.displayLarge.korean(),
+        displayMedium = t.displayMedium.korean(),
+        displaySmall = t.displaySmall.korean(),
+        headlineLarge = t.headlineLarge.korean(),
+        headlineMedium = t.headlineMedium.korean(),
+        headlineSmall = t.headlineSmall.korean(),
+        titleLarge = t.titleLarge.korean(),
+        titleMedium = t.titleMedium.korean(),
+        titleSmall = t.titleSmall.korean(),
+        bodyLarge = t.bodyLarge.korean(),
+        bodyMedium = t.bodyMedium.korean(),
+        bodySmall = t.bodySmall.korean(),
+        labelLarge = t.labelLarge.korean(),
+        labelMedium = t.labelMedium.korean(),
+        labelSmall = t.labelSmall.korean(),
+    )
+}
+
 @Composable
 fun GagyebuTheme(content: @Composable () -> Unit) {
     MaterialTheme(
+        typography = AppTypography,
         colorScheme = lightColorScheme(
             primary = Palette.Teal,
             onPrimary = Color.White,

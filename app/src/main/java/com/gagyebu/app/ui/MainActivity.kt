@@ -53,12 +53,17 @@ object Routes {
     const val INBOX = "inbox"
     const val STATS = "stats"
     const val MORE = "more"
-    const val ENTRY = "entry?id={id}"
+    const val ENTRY = "entry?id={id}&pendingId={pendingId}"
+    const val HISTORY = "history?cat={cat}&ym={ym}"
     const val CATEGORIES = "categories"
     const val SOURCES = "sources"
     const val PARSER_TEST = "parsertest"
+    const val FIXED = "fixed"
+    const val SAVINGS = "savings"
 
-    fun entry(id: Long = -1L) = "entry?id=$id"
+    fun entry(id: Long = -1L) = "entry?id=$id&pendingId=-1"
+    fun entryFromPending(pendingId: Long) = "entry?id=-1&pendingId=$pendingId"
+    fun history(cat: Long? = null, ym: java.time.YearMonth? = null) = "history?cat=${cat ?: -1L}&ym=${ym ?: ""}"
 }
 
 class MainActivity : ComponentActivity() {
@@ -132,21 +137,47 @@ private fun AppRoot(openInbox: Boolean, onInboxOpened: () -> Unit) {
                 HomeScreen(
                     onOpenInbox = { nav.switchTab(Routes.INBOX) },
                     onOpenItem = { id -> nav.navigate(Routes.entry(id)) },
-                    onOpenStats = { nav.switchTab(Routes.STATS) },
+                    onOpenHistory = { nav.navigate(Routes.history()) },
                 )
             }
-            composable(Routes.INBOX) { InboxScreen(onGoHome = { nav.switchTab(Routes.HOME) }) }
-            composable(Routes.STATS) { StatsScreen() }
+            composable(Routes.INBOX) {
+                InboxScreen(
+                    onGoHome = { nav.switchTab(Routes.HOME) },
+                    onEditPending = { id -> nav.navigate(Routes.entryFromPending(id)) },
+                )
+            }
+            composable(Routes.STATS) {
+                StatsScreen(onOpenHistory = { cat, ym -> nav.navigate(Routes.history(cat, ym)) })
+            }
             composable(Routes.MORE) {
                 MoreScreen(
                     onCategories = { nav.navigate(Routes.CATEGORIES) },
                     onSources = { nav.navigate(Routes.SOURCES) },
                     onParserTest = { nav.navigate(Routes.PARSER_TEST) },
+                    onFixed = { nav.navigate(Routes.FIXED) },
+                    onSavings = { nav.navigate(Routes.SAVINGS) },
                 )
             }
             composable(
+                Routes.HISTORY,
+                arguments = listOf(
+                    navArgument("cat") { type = NavType.LongType; defaultValue = -1L },
+                    navArgument("ym") { type = NavType.StringType; defaultValue = "" },
+                ),
+            ) {
+                HistoryScreen(
+                    onBack = { nav.popBackStack() },
+                    onOpenItem = { id -> nav.navigate(Routes.entry(id)) },
+                )
+            }
+            composable(Routes.FIXED) { FixedScreen(onBack = { nav.popBackStack() }) }
+            composable(Routes.SAVINGS) { SavingsScreen(onBack = { nav.popBackStack() }) }
+            composable(
                 Routes.ENTRY,
-                arguments = listOf(navArgument("id") { type = NavType.LongType; defaultValue = -1L }),
+                arguments = listOf(
+                    navArgument("id") { type = NavType.LongType; defaultValue = -1L },
+                    navArgument("pendingId") { type = NavType.LongType; defaultValue = -1L },
+                ),
             ) {
                 EntryScreen(
                     onClose = { nav.popBackStack() },

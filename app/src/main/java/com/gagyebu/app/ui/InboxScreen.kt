@@ -1,9 +1,12 @@
 package com.gagyebu.app.ui
 
 import android.app.Application
+import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -16,10 +19,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -27,10 +30,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -70,44 +76,51 @@ class InboxViewModel(app: Application) : AndroidViewModel(app) {
     fun save(p: PendingPayment, categoryId: Long?) = viewModelScope.launch { repo.savePending(p, categoryId) }
     fun discard(p: PendingPayment) = viewModelScope.launch { repo.discardPending(p) }
     fun restore(p: PendingPayment) = viewModelScope.launch { repo.restorePending(p) }
-    fun saveAll(choices: Map<Long, Long>) = viewModelScope.launch { repo.saveAllPending(choices) }
+    suspend fun saveAll(choices: Map<Long, Long>, skip: Set<Long>): Int = repo.saveAllPending(choices, skip)
 }
 
 @Composable
-fun InboxScreen(onGoHome: () -> Unit, vm: InboxViewModel = viewModel()) {
+fun InboxScreen(onGoHome: () -> Unit, onEditPending: (Long) -> Unit, vm: InboxViewModel = viewModel()) {
     val s by vm.state.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var showDiscarded by remember { mutableStateOf(false) }
     val choices = remember { mutableStateMapOf<Long, Long>() }
     val lookup = remember(s.categories) { CategoryLookup(s.categories) }
     val transferPairs = remember(s.pending) { findSelfTransfers(s.pending) }
+    // '분류된 것 저장'으로 저장될 건수: 카테고리가 정해졌고 내 계좌 이체가 아닌 것
+    val readyCount = s.pending.count { (choices[it.id] ?: it.suggestedCategoryId) != null && it.id !in transferPairs }
 
     Column(Modifier.fillMaxSize()) {
         ScreenTitle("대기함") {
-            if (!showDiscarded && s.pending.isNotEmpty()) {
-                OutlinedButton(onClick = { vm.saveAll(choices.toMap()) }) { Text("전체 저장") }
+            if (!showDiscarded && readyCount > 0) {
+                TextButton(onClick = {
+                    scope.launch {
+                        val n = vm.saveAll(choices.toMap(), transferPairs.keys)
+                        choices.clear()
+                        Toast.makeText(context, "${n}건 저장했어요", Toast.LENGTH_SHORT).show()
+                    }
+                }) { Text("분류된 ${readyCount}건 저장", color = Palette.Teal, fontWeight = FontWeight.SemiBold) }
             }
         }
-        TwoWayToggle(
-            left = "대기 ${s.pending.size}",
-            right = "버린 알림 ${s.discarded.size}",
-            leftSelected = !showDiscarded,
-            onLeft = { showDiscarded = false },
-            onRight = { showDiscarded = true },
-            rightAccent = Palette.Ink,
+        SmallSegment(
+            options = listOf("대기 ${s.pending.size}", "버린 알림 ${s.discarded.size}"),
+            selected = if (showDiscarded) 1 else 0,
+            onSelect = { showDiscarded = it == 1 },
             modifier = Modifier.padding(horizontal = 16.dp),
         )
         LazyColumn(
             contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             if (!showDiscarded) {
                 if (s.pending.isEmpty()) {
                     item {
                         WhiteCard {
-                            Text("모두 정리했어요", fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                            Text("모두 정리했어요", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
                             Spacer(Modifier.height(4.dp))
                             Text("새 결제 알림이 오면 여기에 쌓여요.", fontSize = 13.sp, color = Palette.Muted)
-                            TextButton(onClick = onGoHome) { Text("홈으로") }
+                            TextButton(onClick = onGoHome) { Text("홈으로", color = Palette.Teal) }
                         }
                     }
                 }
@@ -120,6 +133,7 @@ fun InboxScreen(onGoHome: () -> Unit, vm: InboxViewModel = viewModel()) {
                         onChoose = { choices[p.id] = it },
                         onSave = { vm.save(p, choices[p.id] ?: p.suggestedCategoryId); choices.remove(p.id) },
                         onDiscard = { vm.discard(p); choices.remove(p.id) },
+                        onEdit = { onEditPending(p.id) },
                         transferPartner = transferPairs[p.id],
                         onDiscardBoth = { partner ->
                             vm.discard(p)
@@ -131,12 +145,14 @@ fun InboxScreen(onGoHome: () -> Unit, vm: InboxViewModel = viewModel()) {
                 }
             } else {
                 if (s.discarded.isEmpty()) {
-                    item { WhiteCard { Text("버린 알림이 없어요", color = Palette.Muted) } }
+                    item { WhiteCard { Text("버린 알림이 없어요", color = Palette.Muted, fontSize = 14.sp) } }
                 }
                 items(s.discarded, key = { it.id }) { p ->
                     WhiteCard(padding = 16.dp) {
-                        PaymentHeader(p)
-                        TextButton(onClick = { vm.restore(p) }) { Text("대기함으로 되돌리기") }
+                        PaymentLine(p, emoji = "🗑️")
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                            TextButton(onClick = { vm.restore(p) }) { Text("대기함으로 되돌리기", color = Palette.Teal) }
+                        }
                     }
                 }
             }
@@ -157,34 +173,40 @@ private fun whenLabel(millis: Long): String {
     return "$day ${t.format(timeFmt)}"
 }
 
+/** 결제 한 줄: 아이콘 · 가게(출처·시간) · 금액 */
 @Composable
-private fun PaymentHeader(p: PendingPayment) {
+private fun PaymentLine(p: PendingPayment, emoji: String) {
     val isCancel = p.txType == TxType.CANCEL.name
     val isIncome = p.txType == TxType.INCOME.name
     val source = listOfNotNull(p.issuer, p.sourceLabel).distinct().joinToString(" · ")
-    Row {
-        Text(source, fontSize = 12.sp, color = Palette.Muted, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Text(whenLabel(p.occurredAt), fontSize = 12.sp, color = Palette.Muted)
-    }
-    Spacer(Modifier.height(8.dp))
-    Row(verticalAlignment = Alignment.Bottom) {
-        Text(
-            p.merchant.ifBlank { "가맹점 확인 필요" },
-            fontSize = 17.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = if (p.merchant.isBlank()) Palette.Muted else Palette.Ink,
-            modifier = Modifier.weight(1f),
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-        )
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        CategoryIcon(emoji, size = 40.dp, background = if (isIncome || isCancel) Palette.BlueSoft else Palette.Chip)
         Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                p.merchant.ifBlank { "가게 이름 확인 필요" },
+                fontSize = 16.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = if (p.merchant.isBlank()) Palette.Muted else Palette.Ink,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                "$source · ${whenLabel(p.occurredAt)}",
+                fontSize = 12.sp,
+                color = Palette.Muted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Spacer(Modifier.width(8.dp))
         Text(
             when {
                 isCancel -> "취소 " + won(p.amount)
                 isIncome -> "+" + won(p.amount)
                 else -> won(p.amount)
             },
-            fontSize = 20.sp,
+            fontSize = 17.sp,
             fontWeight = FontWeight.Bold,
             color = if (isCancel || isIncome) Palette.Blue else Palette.Ink,
         )
@@ -200,102 +222,100 @@ private fun PendingCard(
     onChoose: (Long) -> Unit,
     onSave: () -> Unit,
     onDiscard: () -> Unit,
+    onEdit: () -> Unit,
     transferPartner: PendingPayment? = null,
     onDiscardBoth: (PendingPayment) -> Unit = {},
 ) {
     val kind = if (p.txType == TxType.INCOME.name) Kind.INCOME else Kind.EXPENSE
     val current = chosen ?: p.suggestedCategoryId
-    var picking by remember(p.id) { mutableStateOf(current == null) }
-    val options = categories.filter { it.kind == kind && it.parentId == null && !it.archived }
+    val currentTop = lookup.top(current)
+    val parents = categories.filter { it.kind == kind && it.parentId == null && !it.archived }
+    val subs = currentTop?.let { top -> categories.filter { it.parentId == top.id && !it.archived } }.orEmpty()
+    val listState = rememberLazyListState(
+        initialFirstVisibleItemIndex = parents.indexOfFirst { it.id == currentTop?.id }.coerceAtLeast(0)
+    )
 
     WhiteCard(padding = 16.dp) {
-        PaymentHeader(p)
+        PaymentLine(p, emoji = if (current != null) lookup.emoji(current) else if (kind == Kind.INCOME) "💰" else "💳")
+
         if (transferPartner != null) {
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(10.dp))
             Row(
-                Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(Palette.BlueSoft)
-                    .padding(start = 10.dp),
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(Palette.BlueSoft).padding(start = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    "같은 금액의 입금·출금이 같이 들어왔어요. 내 계좌끼리 옮긴 돈이면 가계부에 넣지 않아도 돼요.",
-                    fontSize = 12.sp,
-                    color = Palette.Sub,
-                    modifier = Modifier.weight(1f).padding(vertical = 6.dp),
-                )
+                Text("내 계좌끼리 옮긴 돈 같아요", fontSize = 13.sp, color = Palette.Sub, modifier = Modifier.weight(1f))
                 TextButton(onClick = { onDiscardBoth(transferPartner) }) {
-                    Text("둘 다 버리기", color = Palette.Blue, fontSize = 13.sp)
+                    Text("둘 다 버리기", color = Palette.Blue, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
-        }
-        if (p.mergedCount > 0) {
+        } else if (p.mergedCount > 0) {
             Spacer(Modifier.height(8.dp))
             Text(
-                "같은 결제 알림 ${p.mergedCount}건을 하나로 합쳤어요 (${p.mergedLabels.replace(",", "·")})",
-                fontSize = 12.sp,
-                color = Palette.Sub,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(Palette.Chip)
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
-            )
-        }
-        Spacer(Modifier.height(12.dp))
-        if (!picking && current != null) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    "${lookup.emoji(current)} ${lookup.label(current)}",
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = Palette.TealDark,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(50))
-                        .background(Palette.TealSoft)
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                )
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    if (chosen == null) "지난번 분류대로 채웠어요" else "",
-                    fontSize = 12.sp,
-                    color = Palette.Muted,
-                    modifier = Modifier.weight(1f),
-                )
-                TextButton(onClick = { picking = true }) { Text("변경", color = Palette.Sub) }
-            }
-        } else {
-            Text(
-                if (current == null) "처음 보는 가맹점이에요. 카테고리를 골라주세요" else "카테고리를 골라주세요",
+                "같은 결제 알림 ${p.mergedCount}건을 합쳤어요 (${p.mergedLabels.replace(",", "·")})",
                 fontSize = 12.sp,
                 color = Palette.Muted,
             )
-            Spacer(Modifier.height(8.dp))
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(options, key = { it.id }) { c ->
-                    PickChip("${c.emoji} ${c.name}", selected = current == c.id, onClick = {
-                        onChoose(c.id)
-                        picking = false
-                    })
+        }
+
+        Spacer(Modifier.height(12.dp))
+        LazyRow(state = listState, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            items(parents, key = { it.id }) { c ->
+                SmallPick("${c.emoji} ${c.name}", selected = currentTop?.id == c.id) { onChoose(c.id) }
+            }
+        }
+        if (subs.isNotEmpty()) {
+            Spacer(Modifier.height(6.dp))
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                items(subs, key = { it.id }) { c ->
+                    SmallPick(c.name, selected = current == c.id, light = true) {
+                        // 같은 소분류를 다시 누르면 대분류만 고른 상태로 돌아간다
+                        onChoose(if (current == c.id) c.parentId ?: c.id else c.id)
+                    }
                 }
             }
         }
-        Spacer(Modifier.height(12.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(
-                onClick = onDiscard,
-                modifier = Modifier.weight(1f).height(44.dp),
-                shape = RoundedCornerShape(12.dp),
-            ) { Text("버리기", color = Palette.Sub) }
+
+        Spacer(Modifier.height(10.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = onDiscard) { Text("버리기", color = Palette.Muted) }
+            TextButton(onClick = onEdit) { Text("고쳐서 저장", color = Palette.Sub) }
+            Spacer(Modifier.weight(1f))
             Button(
                 onClick = onSave,
-                modifier = Modifier.weight(2f).height(44.dp),
+                modifier = Modifier.height(40.dp),
                 shape = RoundedCornerShape(12.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = Palette.Teal),
-            ) { Text(if (current == null) "미분류로 저장" else "저장") }
+                contentPadding = PaddingValues(horizontal = 20.dp),
+            ) { Text(if (current == null) "미분류로 저장" else "저장", fontWeight = FontWeight.SemiBold) }
         }
+    }
+}
+
+/** 대기함 카드 안의 작은 카테고리 칩 */
+@Composable
+private fun SmallPick(label: String, selected: Boolean, light: Boolean = false, onClick: () -> Unit) {
+    Box(
+        Modifier
+            .height(if (light) 30.dp else 34.dp)
+            .clip(RoundedCornerShape(50))
+            .background(if (selected) Palette.TealSoft else if (light) Palette.Bg else Color.White)
+            .border(
+                width = if (selected) 1.5.dp else 1.dp,
+                color = if (selected) Palette.Teal else if (light) Color.Transparent else Palette.Line,
+                shape = RoundedCornerShape(50),
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            label,
+            fontSize = if (light) 12.sp else 13.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            color = if (selected) Palette.TealDark else Palette.Sub,
+            maxLines = 1,
+        )
     }
 }
 
