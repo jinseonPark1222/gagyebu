@@ -64,7 +64,7 @@ import com.gagyebu.app.repo
 import com.gagyebu.app.notify.PaymentListenerService
 import java.text.NumberFormat
 import java.time.LocalDate
-import java.time.format.TextStyle
+import java.time.format.TextStyle as DateTextStyle
 import java.util.Locale
 
 // ---------------- 색과 테마 ----------------
@@ -208,7 +208,7 @@ fun dayLabel(date: LocalDate, today: LocalDate = LocalDate.now()): String {
     return when (date) {
         today -> "오늘 · $md"
         today.minusDays(1) -> "어제 · $md"
-        else -> "$md (${date.dayOfWeek.getDisplayName(TextStyle.SHORT, Locale.KOREAN)})"
+        else -> "$md (${date.dayOfWeek.getDisplayName(DateTextStyle.SHORT, Locale.KOREAN)})"
     }
 }
 
