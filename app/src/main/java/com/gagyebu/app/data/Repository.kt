@@ -8,6 +8,7 @@ import com.gagyebu.app.core.ParsedPayment
 import com.gagyebu.app.core.PaymentParser
 import com.gagyebu.app.core.TxType
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.sync.Mutex
@@ -37,6 +38,63 @@ class Prefs(context: Context) {
         sp.edit { putStringSet("blocked_sources", next) }
         _blocked.value = next
     }
+
+    // ----- 예산 알림 -----
+
+    private val _alertEnabled = MutableStateFlow(sp.getBoolean("alert_enabled", true))
+    val alertEnabled: StateFlow<Boolean> = _alertEnabled
+
+    /** 예산의 몇 %를 쓰면 알릴지 (50~100) */
+    private val _alertThreshold = MutableStateFlow(sp.getInt("alert_threshold", 80))
+    val alertThreshold: StateFlow<Int> = _alertThreshold
+
+    fun setAlertEnabled(on: Boolean) {
+        sp.edit { putBoolean("alert_enabled", on) }
+        _alertEnabled.value = on
+    }
+
+    fun setAlertThreshold(percent: Int) {
+        val p = percent.coerceIn(50, 100)
+        sp.edit { putInt("alert_threshold", p) }
+        _alertThreshold.value = p
+    }
+
+    /** 이번 달에 이미 띄운 알림 단계 (0, 1, 2) */
+    fun alertLevelSent(ym: YearMonth): Int = sp.getInt("alert_sent_$ym", 0)
+    fun setAlertLevelSent(ym: YearMonth, level: Int) = sp.edit { putInt("alert_sent_$ym", level) }
+
+    // ----- 새 결제 알림 -----
+
+    /** 대기함에 결제가 들어오면 폰 알림을 띄울지 */
+    private val _inboxNotify = MutableStateFlow(sp.getBoolean("inbox_notify", true))
+    val inboxNotify: StateFlow<Boolean> = _inboxNotify
+
+    fun setInboxNotify(on: Boolean) {
+        sp.edit { putBoolean("inbox_notify", on) }
+        _inboxNotify.value = on
+    }
+
+    /** 폰 알림 권한을 한 번 물어봤는지 (앱을 켤 때마다 묻지 않으려고) */
+    var askedNotifyPermission: Boolean
+        get() = sp.getBoolean("asked_notify_permission", false)
+        set(value) = sp.edit { putBoolean("asked_notify_permission", value) }
+
+    // ----- 그래프 모양 -----
+
+    private val _chartStyle = MutableStateFlow(sp.getString("chart_style", ChartStyle.DONUT) ?: ChartStyle.DONUT)
+    val chartStyle: StateFlow<String> = _chartStyle
+
+    fun setChartStyle(style: String) {
+        sp.edit { putString("chart_style", style) }
+        _chartStyle.value = style
+    }
+}
+
+/** 통계의 카테고리 그래프 모양 */
+object ChartStyle {
+    const val DONUT = "DONUT"
+    const val PIE = "PIE"
+    const val BAR = "BAR"
 }
 
 object Time {
@@ -49,6 +107,32 @@ object Time {
 class Repository(private val db: AppDatabase, val prefs: Prefs) {
 
     private val inboxLock = Mutex()
+
+    /** 내역이나 예산 설정이 바뀌면 신호를 보낸다. 예산 알림이 이걸 듣고 다시 계산한다. */
+    val changes = MutableSharedFlow<Unit>(extraBufferCapacity = 8)
+    fun requestBudgetCheck() { changes.tryEmit(Unit) }
+
+    suspend fun monthSpent(ym: YearMonth): Long =
+        db.ledger().sumExpense(Time.monthStart(ym), Time.monthStart(ym.plusMonths(1)))
+
+    /** 예산이나 알림 설정을 바꾸면 이번 달 알림 기록을 지우고 다시 계산한다. */
+    fun setBudget(value: Long) {
+        prefs.setBudget(value)
+        prefs.setAlertLevelSent(YearMonth.now(), 0)
+        requestBudgetCheck()
+    }
+
+    fun setAlertEnabled(on: Boolean) {
+        prefs.setAlertEnabled(on)
+        prefs.setAlertLevelSent(YearMonth.now(), 0)
+        requestBudgetCheck()
+    }
+
+    fun setAlertThreshold(percent: Int) {
+        prefs.setAlertThreshold(percent)
+        prefs.setAlertLevelSent(YearMonth.now(), 0)
+        requestBudgetCheck()
+    }
 
     val categories: Flow<List<Category>> = db.categories().observeAll()
     val pendingList: Flow<List<PendingPayment>> = db.pending().observeByStatus(PendingStatus.PENDING)
@@ -68,23 +152,30 @@ class Repository(private val db: AppDatabase, val prefs: Prefs) {
     // ---------- 알림 → 대기함 ----------
 
     /**
-     * 알림 한 건을 처리한다. 결제로 읽히고 새 결제면 대기함에 넣고 true.
-     * 같은 결제가 이미 있으면(다른 앱으로 또 온 경우) 합친 횟수만 늘린다.
+     * 알림 한 건을 처리한다. 결제로 읽히고 새 결제면 대기함에 넣고 그 결제를 돌려준다.
+     * 같은 결제가 이미 있으면(다른 앱으로 또 온 경우) 합친 횟수만 늘리고 null.
+     * @param trustedSource 은행·카드·페이 앱에서 온 알림이면 그 앱 이름 (PaymentParser 참고)
      */
-    suspend fun onNotification(pkg: String, label: String, text: String, postedAt: Long): Boolean {
-        if (pkg in prefs.blockedSources.value) return false
-        val parsed = PaymentParser.parse(text, Time.toLocal(postedAt)) ?: return false
+    suspend fun onNotification(
+        pkg: String,
+        label: String,
+        text: String,
+        postedAt: Long,
+        trustedSource: String? = null,
+    ): PendingPayment? {
+        if (pkg in prefs.blockedSources.value) return null
+        val parsed = PaymentParser.parse(text, Time.toLocal(postedAt), trustedSource) ?: return null
         return inboxLock.withLock { addParsed(parsed, pkg, label, text) }
     }
 
-    private suspend fun addParsed(parsed: ParsedPayment, pkg: String, label: String, text: String): Boolean {
+    private suspend fun addParsed(parsed: ParsedPayment, pkg: String, label: String, text: String): PendingPayment? {
         val at = Time.toMillis(parsed.occurredAt)
         val window = DuplicateChecker.WINDOW_MINUTES * 60_000
         val near = db.pending().inWindow(at - window, at + window)
         val dup = near.firstOrNull { DuplicateChecker.isSame(it.toParsed(), parsed) }
         if (dup != null) {
             // 같은 앱이 같은 알림을 다시 띄운 경우(업데이트)는 그냥 무시한다.
-            if (dup.sourcePackage == pkg && dup.rawText == text) return false
+            if (dup.sourcePackage == pkg && dup.rawText == text) return null
             val labels = (dup.mergedLabels.split(",").filter { it.isNotBlank() } + label).distinct()
             db.pending().update(
                 dup.copy(
@@ -94,25 +185,26 @@ class Repository(private val db: AppDatabase, val prefs: Prefs) {
                     cardLast4 = dup.cardLast4 ?: parsed.cardLast4,
                 )
             )
-            return false
+            return null
         }
         val kind = if (parsed.type == TxType.INCOME) Kind.INCOME else Kind.EXPENSE
-        db.pending().insert(
-            PendingPayment(
-                amount = parsed.amount,
-                txType = parsed.type.name,
-                merchant = parsed.merchant,
-                occurredAt = at,
-                issuer = parsed.issuer,
-                cardLast4 = parsed.cardLast4,
-                sourcePackage = pkg,
-                sourceLabel = label,
-                rawText = text,
-                suggestedCategoryId = suggestCategory(parsed.merchant, kind),
-            )
+        val row = PendingPayment(
+            amount = parsed.amount,
+            txType = parsed.type.name,
+            merchant = parsed.merchant,
+            occurredAt = at,
+            issuer = parsed.issuer,
+            cardLast4 = parsed.cardLast4,
+            sourcePackage = pkg,
+            sourceLabel = label,
+            rawText = text,
+            suggestedCategoryId = suggestCategory(parsed.merchant, kind),
         )
-        return true
+        val id = db.pending().insert(row)
+        return row.copy(id = id)
     }
+
+    suspend fun pendingCountNow(): Int = db.pending().countPending()
 
     private fun PendingPayment.toParsed() = ParsedPayment(
         amount = amount,
@@ -156,6 +248,7 @@ class Repository(private val db: AppDatabase, val prefs: Prefs) {
         )
         db.pending().update(p.copy(status = PendingStatus.SAVED))
         if (categoryId != null) rememberMerchant(p.merchant, categoryId)
+        requestBudgetCheck()
     }
 
     /** choices: 사용자가 카드에서 고른 카테고리. 없으면 추천 카테고리(없으면 미분류). */
@@ -177,10 +270,16 @@ class Repository(private val db: AppDatabase, val prefs: Prefs) {
 
     suspend fun getItem(id: Long): LedgerItem? = db.ledger().get(id)
 
-    suspend fun upsertItem(item: LedgerItem): Long =
-        if (item.id == 0L) db.ledger().insert(item) else { db.ledger().update(item); item.id }
+    suspend fun upsertItem(item: LedgerItem): Long {
+        val id = if (item.id == 0L) db.ledger().insert(item) else { db.ledger().update(item); item.id }
+        requestBudgetCheck()
+        return id
+    }
 
-    suspend fun deleteItem(id: Long) = db.ledger().delete(id)
+    suspend fun deleteItem(id: Long) {
+        db.ledger().delete(id)
+        requestBudgetCheck()
+    }
 
     // ---------- 카테고리 ----------
 

@@ -39,6 +39,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.gagyebu.app.core.DuplicateChecker
 import com.gagyebu.app.core.TxType
 import com.gagyebu.app.data.Category
 import com.gagyebu.app.data.Kind
@@ -78,6 +79,7 @@ fun InboxScreen(onGoHome: () -> Unit, vm: InboxViewModel = viewModel()) {
     var showDiscarded by remember { mutableStateOf(false) }
     val choices = remember { mutableStateMapOf<Long, Long>() }
     val lookup = remember(s.categories) { CategoryLookup(s.categories) }
+    val transferPairs = remember(s.pending) { findSelfTransfers(s.pending) }
 
     Column(Modifier.fillMaxSize()) {
         ScreenTitle("대기함") {
@@ -118,6 +120,13 @@ fun InboxScreen(onGoHome: () -> Unit, vm: InboxViewModel = viewModel()) {
                         onChoose = { choices[p.id] = it },
                         onSave = { vm.save(p, choices[p.id] ?: p.suggestedCategoryId); choices.remove(p.id) },
                         onDiscard = { vm.discard(p); choices.remove(p.id) },
+                        transferPartner = transferPairs[p.id],
+                        onDiscardBoth = { partner ->
+                            vm.discard(p)
+                            vm.discard(partner)
+                            choices.remove(p.id)
+                            choices.remove(partner.id)
+                        },
                     )
                 }
             } else {
@@ -191,6 +200,8 @@ private fun PendingCard(
     onChoose: (Long) -> Unit,
     onSave: () -> Unit,
     onDiscard: () -> Unit,
+    transferPartner: PendingPayment? = null,
+    onDiscardBoth: (PendingPayment) -> Unit = {},
 ) {
     val kind = if (p.txType == TxType.INCOME.name) Kind.INCOME else Kind.EXPENSE
     val current = chosen ?: p.suggestedCategoryId
@@ -199,6 +210,27 @@ private fun PendingCard(
 
     WhiteCard(padding = 16.dp) {
         PaymentHeader(p)
+        if (transferPartner != null) {
+            Spacer(Modifier.height(8.dp))
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(Palette.BlueSoft)
+                    .padding(start = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "같은 금액의 입금·출금이 같이 들어왔어요. 내 계좌끼리 옮긴 돈이면 가계부에 넣지 않아도 돼요.",
+                    fontSize = 12.sp,
+                    color = Palette.Sub,
+                    modifier = Modifier.weight(1f).padding(vertical = 6.dp),
+                )
+                TextButton(onClick = { onDiscardBoth(transferPartner) }) {
+                    Text("둘 다 버리기", color = Palette.Blue, fontSize = 13.sp)
+                }
+            }
+        }
         if (p.mergedCount > 0) {
             Spacer(Modifier.height(8.dp))
             Text(
@@ -265,4 +297,23 @@ private fun PendingCard(
             ) { Text(if (current == null) "미분류로 저장" else "저장") }
         }
     }
+}
+
+/**
+ * 내 계좌끼리 옮긴 돈 찾기: 같은 금액의 입금과 출금이 몇 분 안에 함께 들어온 경우.
+ * 돌려주는 값: 결제 id -> 짝이 되는 결제
+ */
+private fun findSelfTransfers(pending: List<PendingPayment>): Map<Long, PendingPayment> {
+    val window = DuplicateChecker.WINDOW_MINUTES * 60_000
+    val result = mutableMapOf<Long, PendingPayment>()
+    val incomes = pending.filter { it.txType == TxType.INCOME.name }
+    val expenses = pending.filter { it.txType == TxType.EXPENSE.name }
+    for (inc in incomes) {
+        val out = expenses.firstOrNull {
+            it.amount == inc.amount && it.id !in result && kotlin.math.abs(it.occurredAt - inc.occurredAt) <= window
+        } ?: continue
+        result[inc.id] = out
+        result[out.id] = inc
+    }
+    return result
 }

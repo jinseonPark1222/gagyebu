@@ -22,6 +22,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -30,6 +31,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -101,7 +103,7 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), HomeState())
 
-    fun setBudget(value: Long) = repo.prefs.setBudget(value)
+    fun setBudget(value: Long) = repo.setBudget(value)
 }
 
 @Composable
@@ -113,6 +115,15 @@ fun HomeScreen(
 ) {
     val s by vm.state.collectAsStateWithLifecycle()
     var showBudget by remember { mutableStateOf(false) }
+    val askNotify = rememberNotificationPermissionRequest()
+    val prefs = LocalContext.current.repo.prefs
+    // 새 결제·예산 알림을 띄우려면 폰 알림 권한이 필요하다. 처음 한 번만 묻는다.
+    LaunchedEffect(Unit) {
+        if (!prefs.askedNotifyPermission) {
+            prefs.askedNotifyPermission = true
+            askNotify()
+        }
+    }
     val grouped = s.recent.groupBy { it.date }
 
     LazyColumn(
@@ -161,7 +172,7 @@ fun HomeScreen(
     if (showBudget) {
         BudgetDialog(
             current = s.budget,
-            onSave = { vm.setBudget(it); showBudget = false },
+            onSave = { vm.setBudget(it); showBudget = false; askNotify() },
             onDismiss = { showBudget = false },
         )
     }

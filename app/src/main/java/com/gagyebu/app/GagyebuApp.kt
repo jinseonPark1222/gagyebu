@@ -5,6 +5,7 @@ import android.content.Context
 import com.gagyebu.app.data.AppDatabase
 import com.gagyebu.app.data.Prefs
 import com.gagyebu.app.data.Repository
+import com.gagyebu.app.notify.BudgetAlerter
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -20,6 +21,12 @@ class GagyebuApp : Application() {
         super.onCreate()
         repo = Repository(AppDatabase.build(this), Prefs(this))
         appScope.launch { repo.ensureSeeded() }
+
+        // 내역이나 예산 설정이 바뀔 때마다 예산 알림을 띄울지 확인한다.
+        val alerter = BudgetAlerter(this, repo)
+        appScope.launch {
+            repo.changes.collect { runCatching { alerter.check() } }
+        }
     }
 }
 

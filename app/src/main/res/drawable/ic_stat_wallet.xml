@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 상태 표시줄용 작은 지갑 아이콘 (흰색 한 가지 색만 쓴다) -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M5,6h12a2,2 0,0 1,2 2v1h-4a3,3 0,0 0,0 6h4v1a2,2 0,0 1,-2 2H5a2,2 0,0 1,-2 -2V8a2,2 0,0 1,2 -2z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M15,11h6v2h-6a1,1 0,0 1,0 -2z" />
+</vector>

@@ -1,6 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
+    <!-- 예산에 가까워지면 폰 알림을 띄우기 위해 필요하다 (안드로이드 13 이상). -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
     <!-- 알림을 보낸 앱 이름을 보여주기 위해 홈 화면 앱 목록만 조회한다. -->
     <queries>
         <intent>

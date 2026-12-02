@@ -43,6 +43,9 @@ interface LedgerDao {
     @Query("SELECT * FROM ledger WHERE id = :id")
     suspend fun get(id: Long): LedgerItem?
 
+    @Query("SELECT COALESCE(SUM(amount), 0) FROM ledger WHERE kind = 'EXPENSE' AND occurredAt >= :from AND occurredAt < :to")
+    suspend fun sumExpense(from: Long, to: Long): Long
+
     @Insert
     suspend fun insert(item: LedgerItem): Long
 
@@ -60,6 +63,9 @@ interface PendingDao {
 
     @Query("SELECT COUNT(*) FROM pending WHERE status = 'PENDING'")
     fun observePendingCount(): Flow<Int>
+
+    @Query("SELECT COUNT(*) FROM pending WHERE status = 'PENDING'")
+    suspend fun countPending(): Int
 
     @Query("SELECT * FROM pending WHERE occurredAt BETWEEN :from AND :to")
     suspend fun inWindow(from: Long, to: Long): List<PendingPayment>

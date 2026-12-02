@@ -1,0 +1,102 @@
+package com.gagyebu.app.notify
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.core.app.NotificationChannelCompat
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
+import com.gagyebu.app.R
+import com.gagyebu.app.core.BudgetMath
+import com.gagyebu.app.data.Repository
+import com.gagyebu.app.ui.MainActivity
+import com.gagyebu.app.ui.won
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.time.LocalDate
+import java.time.YearMonth
+
+/**
+ * 이번 달 지출이 예산의 설정한 %에 닿거나 예산을 넘으면 폰 알림을 띄운다.
+ * 한 달에 단계마다 한 번만 띄운다.
+ */
+class BudgetAlerter(private val context: Context, private val repo: Repository) {
+
+    private val lock = Mutex()
+
+    suspend fun check() {
+        lock.withLock {
+            val prefs = repo.prefs
+            if (!prefs.alertEnabled.value) return@withLock
+            val budget = prefs.budget.value
+            if (budget <= 0) return@withLock
+
+            val ym = YearMonth.now()
+            val spent = repo.monthSpent(ym)
+            val level = BudgetMath.alertLevel(spent, budget, prefs.alertThreshold.value)
+            if (level <= prefs.alertLevelSent(ym)) return@withLock
+            // 알림 권한이 없으면 기록하지 않는다. 나중에 권한을 켜면 그때 알린다.
+            if (!canNotify(context)) return@withLock
+
+            show(level, spent, budget)
+            prefs.setAlertLevelSent(ym, level)
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun show(level: Int, spent: Long, budget: Long) {
+        val manager = NotificationManagerCompat.from(context)
+        manager.createNotificationChannel(
+            NotificationChannelCompat.Builder(CHANNEL_ID, NotificationManagerCompat.IMPORTANCE_DEFAULT)
+                .setName("예산 알림")
+                .setDescription("이번 달 지출이 예산에 가까워지거나 넘으면 알려줘요")
+                .build()
+        )
+
+        val percent = BudgetMath.usedPercent(spent, budget)
+        val remaining = budget - spent
+        val today = LocalDate.now()
+        val (title, text) = if (level >= 2) {
+            "이번 달 예산을 넘었어요" to "예산보다 ${won(-remaining)} 더 썼어요. (사용 $percent%)"
+        } else {
+            "이번 달 예산의 $percent%를 썼어요" to
+                "남은 생활비 ${won(remaining)} · ${BudgetMath.daysLeft(today)}일 동안 하루 ${won(BudgetMath.dailyAllowance(remaining, today))}씩 쓰면 돼요"
+        }
+
+        val open = PendingIntent.getActivity(
+            context,
+            0,
+            Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+
+        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_stat_wallet)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setContentIntent(open)
+            .setAutoCancel(true)
+            .build()
+        manager.notify(NOTIFICATION_ID, notification)
+    }
+
+    companion object {
+        private const val CHANNEL_ID = "budget_alerts"
+        private const val NOTIFICATION_ID = 1001
+
+        /** 이 앱이 폰 알림을 띄울 수 있는지 (안드로이드 13부터는 권한이 필요하다). */
+        fun canNotify(context: Context): Boolean {
+            if (Build.VERSION.SDK_INT >= 33 &&
+                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+                PackageManager.PERMISSION_GRANTED
+            ) return false
+            return NotificationManagerCompat.from(context).areNotificationsEnabled()
+        }
+    }
+}

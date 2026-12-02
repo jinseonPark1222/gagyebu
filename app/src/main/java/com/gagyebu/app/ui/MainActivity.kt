@@ -1,9 +1,16 @@
 package com.gagyebu.app.ui
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
@@ -18,7 +25,9 @@ import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -27,6 +36,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
@@ -35,6 +45,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.gagyebu.app.notify.InboxNotifier
 import com.gagyebu.app.repo
 
 object Routes {
@@ -51,19 +62,42 @@ object Routes {
 }
 
 class MainActivity : ComponentActivity() {
+    /** 새 결제 알림을 눌러서 들어오면 대기함을 연다. */
+    private val openInbox = mutableStateOf(false)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        if (savedInstanceState == null) openInbox.value = wantsInbox(intent)
         setContent {
-            GagyebuTheme { AppRoot() }
+            GagyebuTheme {
+                AppRoot(openInbox = openInbox.value, onInboxOpened = { openInbox.value = false })
+            }
         }
     }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (wantsInbox(intent)) openInbox.value = true
+    }
+
+    private fun wantsInbox(intent: Intent?) =
+        intent?.getStringExtra(InboxNotifier.EXTRA_OPEN) == InboxNotifier.OPEN_INBOX
 }
 
 @Composable
-private fun AppRoot() {
+private fun AppRoot(openInbox: Boolean, onInboxOpened: () -> Unit) {
     val nav = rememberNavController()
     val backStack by nav.currentBackStackEntryAsState()
+    val navReady = backStack != null
+    // 화면 이동은 내비게이션이 준비된(첫 화면이 뜬) 다음에 한다.
+    LaunchedEffect(openInbox, navReady) {
+        if (openInbox && navReady) {
+            nav.switchTab(Routes.INBOX)
+            onInboxOpened()
+        }
+    }
     val route = backStack?.destination?.route
     val showBar = route in setOf(Routes.HOME, Routes.INBOX, Routes.STATS, Routes.MORE)
     val pendingCount by LocalContext.current.repo.pendingCount.collectAsStateWithLifecycle(0)
@@ -72,7 +106,28 @@ private fun AppRoot() {
         containerColor = Palette.Bg,
         bottomBar = { if (showBar) BottomBar(nav, route, pendingCount) },
     ) { inner ->
-        NavHost(nav, startDestination = Routes.HOME, modifier = Modifier.padding(inner)) {
+        NavHost(
+            nav,
+            startDestination = Routes.HOME,
+            modifier = Modifier.padding(inner),
+            // 아이폰처럼: 아래 탭끼리는 바로 바뀌고, 안으로 들어가는 화면은 오른쪽에서 밀려 들어온다.
+            enterTransition = {
+                if (targetState.isTab()) EnterTransition.None
+                else slideInHorizontally(tween(PUSH_MS)) { it }
+            },
+            exitTransition = {
+                if (targetState.isTab()) ExitTransition.None
+                else slideOutHorizontally(tween(PUSH_MS)) { -it / 4 } + fadeOut(tween(PUSH_MS), targetAlpha = 0.7f)
+            },
+            popEnterTransition = {
+                if (initialState.isTab()) EnterTransition.None
+                else slideInHorizontally(tween(PUSH_MS)) { -it / 4 }
+            },
+            popExitTransition = {
+                if (initialState.isTab()) ExitTransition.None
+                else slideOutHorizontally(tween(PUSH_MS)) { it }
+            },
+        ) {
             composable(Routes.HOME) {
                 HomeScreen(
                     onOpenInbox = { nav.switchTab(Routes.INBOX) },
@@ -104,6 +159,10 @@ private fun AppRoot() {
         }
     }
 }
+
+private const val PUSH_MS = 300
+private val TAB_ROUTES = setOf(Routes.HOME, Routes.INBOX, Routes.STATS, Routes.MORE)
+private fun NavBackStackEntry.isTab() = destination.route in TAB_ROUTES
 
 private fun NavHostController.switchTab(route: String) {
     navigate(route) {

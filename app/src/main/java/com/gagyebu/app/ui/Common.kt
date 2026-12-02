@@ -1,7 +1,12 @@
 package com.gagyebu.app.ui
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -46,8 +51,10 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.gagyebu.app.data.Category
+import com.gagyebu.app.repo
 import com.gagyebu.app.notify.PaymentListenerService
 import java.text.NumberFormat
 import java.time.LocalDate
@@ -365,5 +372,29 @@ fun ListenerPermissionCard(modifier: Modifier = Modifier) {
             },
             dismissButton = { TextButton(onClick = { showInfo = false }) { Text("나중에") } },
         )
+    }
+}
+
+/**
+ * 예산 알림이나 새 결제 알림이 켜져 있는데 폰 알림 권한(안드로이드 13 이상)이 없으면 권한을 요청하는 함수를 돌려준다.
+ * onResult: 허용했는지 여부.
+ */
+@Composable
+fun rememberNotificationPermissionRequest(onResult: (Boolean) -> Unit = {}): () -> Unit {
+    val context = LocalContext.current
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) context.repo.requestBudgetCheck()
+        onResult(granted)
+    }
+    return remember(launcher) {
+        {
+            val needed = Build.VERSION.SDK_INT >= 33 &&
+                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+                PackageManager.PERMISSION_GRANTED
+            val prefs = context.repo.prefs
+            if (needed && (prefs.alertEnabled.value || prefs.inboxNotify.value)) {
+                launcher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
     }
 }

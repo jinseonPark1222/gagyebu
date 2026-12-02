@@ -49,9 +49,12 @@ object PaymentParser {
     /**
      * @param text 알림 본문 (제목과 본문을 줄바꿈으로 이어 붙인 것)
      * @param postedAt 알림이 도착한 시각. 문구에 연도가 없어서 연도를 정할 때 쓴다.
+     * @param trustedSource 은행·카드·페이 앱에서 온 알림이면 그 앱 이름.
+     *   이런 앱은 문구에 은행 이름이 없어도 결제로 읽는다. (예: 카카오뱅크 "입금 1,000원")
+     *   카톡·문자·메일처럼 대화가 섞이는 곳에서 온 알림은 null로 둔다.
      * @return 결제 알림이 아니면 null
      */
-    fun parse(text: String, postedAt: LocalDateTime): ParsedPayment? {
+    fun parse(text: String, postedAt: LocalDateTime, trustedSource: String? = null): ParsedPayment? {
         val t = text.replace("\r", "").trim()
         if (KEYWORDS.none { it in t }) return null
         if (AD_WORDS.any { it in t }) return null
@@ -60,6 +63,7 @@ object PaymentParser {
         val labeledAmount = LABELED_AMOUNT.find(t)
         val issuer = header?.groupValues?.get(1)?.trim()?.ifBlank { null }
             ?: ISSUER_WORD.find(t)?.groupValues?.get(1)
+            ?: trustedSource?.trim()?.ifBlank { null }
 
         // 카드사·은행 이름도, 항목 이름도 없으면 개인 대화일 가능성이 높아 건너뛴다.
         if (issuer == null && labeledAmount == null) return null
@@ -72,7 +76,7 @@ object PaymentParser {
         val type = when {
             header?.groupValues?.get(2)?.contains("취소") == true -> TxType.CANCEL
             Regex("""(승인|결제)\s*취소|취소\s*(승인|완료)""").containsMatchIn(t) -> TxType.CANCEL
-            "입금" in t && "출금" !in t && "승인" !in t -> TxType.INCOME
+            firstMoneyWord(t) == "입금" -> TxType.INCOME
             else -> TxType.EXPENSE
         }
 
@@ -80,6 +84,7 @@ object PaymentParser {
         val occurredAt = dt?.let { toDateTime(it, postedAt) } ?: postedAt
 
         val merchant = LABELED_MERCHANT.find(t)?.groupValues?.get(1)?.cleanMerchant()
+            ?: transferCounterpart(t, type)
             ?: guessMerchant(t)
 
         return ParsedPayment(
@@ -93,6 +98,17 @@ object PaymentParser {
     }
 
     private fun String.toAmount(): Long? = replace(",", "").toLongOrNull()
+
+    /**
+     * 문구에서 가장 먼저 나오는 돈 관련 낱말 (입금·출금·승인·결제·사용).
+     * '입출금통장' 같은 계좌 이름 안의 '출금'은 세지 않는다.
+     */
+    private fun firstMoneyWord(t: String): String? {
+        val cleaned = t.replace("입출금", "")
+        return listOf("입금", "출금", "승인", "결제", "사용")
+            .mapNotNull { k -> cleaned.indexOf(k).takeIf { it >= 0 }?.let { k to it } }
+            .minByOrNull { it.second }?.first
+    }
 
     private fun firstPlainAmount(t: String): Long? =
         AMOUNT.findAll(t).firstOrNull { m ->
@@ -110,6 +126,25 @@ object PaymentParser {
         } catch (e: Exception) {
             null
         }
+    }
+
+    private val ARROW = Regex("""\s*(?:→|->|⇒|▶)\s*""")
+    private val ACCOUNT = Regex("""[^\s()]*\(\d{3,6}\)""")
+
+    /**
+     * 송금 알림의 "보낸 쪽 → 받는 쪽" 줄에서 상대 이름을 뽑는다.
+     * 입금이면 보낸 사람(왼쪽), 출금이면 받는 사람(오른쪽).
+     * 예) "박진선 → 입출금통장(5413)" 입금 -> "박진선"
+     */
+    private fun transferCounterpart(t: String, type: TxType): String? {
+        val line = t.lines().firstOrNull { ARROW.containsMatchIn(it) } ?: return null
+        val parts = line.split(ARROW, limit = 2)
+        if (parts.size < 2) return null
+        val (left, right) = parts[0].trim() to parts[1].trim()
+        val preferred = if (type == TxType.INCOME) left else right
+        val other = if (type == TxType.INCOME) right else left
+        fun clean(s: String) = s.replace(ACCOUNT, " ").cleanMerchant()
+        return clean(preferred).ifBlank { clean(other) }.ifBlank { preferred.cleanMerchant() }.ifBlank { null }
     }
 
     /** 항목 이름이 없는 문자에서 가맹점을 추정한다. 못 찾으면 빈 문자열. */

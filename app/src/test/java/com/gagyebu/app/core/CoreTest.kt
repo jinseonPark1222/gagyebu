@@ -73,6 +73,25 @@ class PaymentParserTest {
         assertEquals(5000L, p?.amount)
     }
 
+    @Test fun kakaoBankTransfer() {
+        // 실제 카카오뱅크 알림 형식 (이름은 바꿈). 은행 앱에서 온 알림만 믿고 읽는다.
+        val income = PaymentParser.parse("입금 1,000원\n홍길동 → 입출금통장(5413)", posted, trustedSource = "카카오뱅크")
+        assertEquals(TxType.INCOME, income?.type)
+        assertEquals(1000L, income?.amount)
+        assertEquals("홍길동", income?.merchant)
+        assertEquals("카카오뱅크", income?.issuer)
+
+        val expense = PaymentParser.parse("출금 1,000원\n입출금통장(3261) → 홍길동", posted, trustedSource = "카카오뱅크")
+        assertEquals(TxType.EXPENSE, expense?.type)
+        assertEquals("홍길동", expense?.merchant)
+
+        val self = PaymentParser.parse("출금 50,000원\n입출금통장(3261) → 세이프박스(1111)", posted, trustedSource = "카카오뱅크")
+        assertTrue(self?.merchant?.isNotBlank() == true)
+
+        // 카톡 대화처럼 은행 앱이 아닌 곳에서 온 같은 문구는 무시
+        assertNull(PaymentParser.parse("입금 1,000원\n홍길동 → 입출금통장(5413)", posted))
+    }
+
     @Test fun newYearUsesLastYear() {
         val text = "[신한체크승인] 홍*동(1234)\n- 승인일시: 12/31 23:50\n- 승인금액: 3,000원\n- 가맹점명: CU"
         val p = PaymentParser.parse(text, LocalDateTime.of(2027, 1, 1, 0, 2))
@@ -115,5 +134,14 @@ class RulesTest {
         assertEquals(17, BudgetMath.daysLeft(dec15))
         assertEquals(24_200L, BudgetMath.dailyAllowance(412_300, dec15))
         assertEquals(66, BudgetMath.usedPercent(787_700, 1_200_000))
+    }
+
+    @Test fun budgetAlertLevel() {
+        assertEquals(0, BudgetMath.alertLevel(700_000, 1_000_000, 80))
+        assertEquals(1, BudgetMath.alertLevel(800_000, 1_000_000, 80))
+        assertEquals(1, BudgetMath.alertLevel(1_000_000, 1_000_000, 80))
+        assertEquals(2, BudgetMath.alertLevel(1_000_001, 1_000_000, 80))
+        assertEquals(1, BudgetMath.alertLevel(1_000_000, 1_000_000, 100))
+        assertEquals(0, BudgetMath.alertLevel(500_000, 0, 80))
     }
 }

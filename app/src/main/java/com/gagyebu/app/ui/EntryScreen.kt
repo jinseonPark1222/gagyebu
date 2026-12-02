@@ -1,6 +1,7 @@
 package com.gagyebu.app.ui
 
 import android.app.Application
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -20,6 +21,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -33,11 +36,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -89,6 +95,9 @@ data class EntryState(
 class EntryViewModel(app: Application, handle: SavedStateHandle) : AndroidViewModel(app) {
     private val repo = app.repo
     private val id: Long = handle.get<Long>("id") ?: -1L
+
+    /** + 버튼으로 새로 입력하는지 (저장된 내역을 연 게 아닌지) */
+    val isNew: Boolean = id <= 0
 
     private val _state = MutableStateFlow(EntryState(loaded = id <= 0))
     val state: StateFlow<EntryState> = _state
@@ -180,6 +189,14 @@ fun EntryScreen(onClose: () -> Unit, onEditCategories: () -> Unit, vm: EntryView
     val cats by vm.categories.collectAsStateWithLifecycle()
     var showDate by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
+    // 새로 입력할 때는 금액부터 넣으니 계산기를 바로 띄우고, 저장된 내역을 열면 금액을 눌렀을 때만 띄운다.
+    var keypadOpen by rememberSaveable { mutableStateOf(vm.isNew) }
+    val focusManager = LocalFocusManager.current
+    fun openKeypad() {
+        focusManager.clearFocus()
+        keypadOpen = true
+    }
+    BackHandler(enabled = keypadOpen && !vm.isNew) { keypadOpen = false }
 
     val parents = cats.filter { it.kind == st.kind && it.parentId == null && !it.archived }
     val subs = st.parentId?.let { pid -> cats.filter { it.parentId == pid && !it.archived } }.orEmpty()
@@ -189,7 +206,7 @@ fun EntryScreen(onClose: () -> Unit, onEditCategories: () -> Unit, vm: EntryView
     Column(Modifier.fillMaxSize()) {
         // 상단 줄
         Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onClose) { Icon(AppIcons.Close, contentDescription = "닫기", tint = Palette.Sub) }
+            IconButton(onClick = onClose) { Icon(AppIcons.Left, contentDescription = "뒤로", tint = Palette.Sub) }
             Text(
                 if (st.editingId != null) "내역 수정" else "내역 입력",
                 fontSize = 17.sp,
@@ -220,7 +237,16 @@ fun EntryScreen(onClose: () -> Unit, onEditCategories: () -> Unit, vm: EntryView
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
             )
 
-            Column(Modifier.fillMaxWidth().padding(horizontal = 24.dp), horizontalAlignment = Alignment.End) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(if (keypadOpen) Palette.TealSoft.copy(alpha = 0.5f) else Color.Transparent)
+                    .clickable { openKeypad() }
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                horizontalAlignment = Alignment.End,
+            ) {
                 Text(
                     if (Calculator.hasOperator(st.expr)) prettyExpr(st.expr) else " ",
                     fontSize = 15.sp,
@@ -232,6 +258,7 @@ fun EntryScreen(onClose: () -> Unit, onEditCategories: () -> Unit, vm: EntryView
                     fontWeight = FontWeight.Bold,
                     color = if (isIncome) Palette.Blue else Palette.Ink,
                 )
+                if (!keypadOpen) Text("금액을 누르면 계산기가 열려요", fontSize = 12.sp, color = Palette.Muted)
                 st.error?.let { Text(it, fontSize = 13.sp, color = Palette.Orange) }
             }
 
@@ -299,7 +326,7 @@ fun EntryScreen(onClose: () -> Unit, onEditCategories: () -> Unit, vm: EntryView
                     onValueChange = vm::setMerchant,
                     label = { Text(if (isIncome) "받은 곳" else "사용처") },
                     singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().onFocusChanged { if (it.isFocused) keypadOpen = false },
                 )
                 Spacer(Modifier.height(8.dp))
                 OutlinedTextField(
@@ -307,13 +334,29 @@ fun EntryScreen(onClose: () -> Unit, onEditCategories: () -> Unit, vm: EntryView
                     onValueChange = vm::setMemo,
                     label = { Text("메모 (선택)") },
                     singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().onFocusChanged { if (it.isFocused) keypadOpen = false },
                 )
             }
             Spacer(Modifier.height(4.dp))
         }
 
-        Keypad(onKey = vm::press, onDone = { vm.save(onClose) })
+        if (keypadOpen) {
+            // '완료'는 계산기만 닫는다. 새로 입력 중이면 바로 저장까지 한다.
+            Keypad(onKey = vm::press, onDone = {
+                if (vm.isNew) {
+                    vm.save(onClose)
+                } else {
+                    keypadOpen = false
+                }
+            })
+        } else {
+            Button(
+                onClick = { vm.save(onClose) },
+                shape = RoundedCornerShape(14.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = Palette.Teal),
+                modifier = Modifier.fillMaxWidth().padding(16.dp).height(52.dp),
+            ) { Text("저장", fontSize = 16.sp, fontWeight = FontWeight.Bold) }
+        }
     }
 
     if (showDate) {

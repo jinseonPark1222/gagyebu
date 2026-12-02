@@ -101,4 +101,15 @@ object BudgetMath {
     /** 예산 대비 사용률 (0~100 이상 가능). 예산이 0이면 0. */
     fun usedPercent(spent: Long, budget: Long): Int =
         if (budget <= 0) 0 else Math.round(spent * 100.0 / budget).toInt()
+
+    /**
+     * 예산 알림 단계. 0 = 알림 없음, 1 = 설정한 %에 닿음, 2 = 예산을 넘음.
+     * 한 달에 단계마다 한 번만 알리도록, 이미 알린 단계보다 높을 때만 알림을 띄운다.
+     */
+    fun alertLevel(spent: Long, budget: Long, thresholdPercent: Int): Int = when {
+        budget <= 0 -> 0
+        spent > budget -> 2
+        spent * 100.0 / budget >= thresholdPercent -> 1
+        else -> 0
+    }
 }

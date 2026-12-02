@@ -44,10 +44,18 @@ class PaymentListenerService : NotificationListenerService() {
         if (body.isBlank()) return
 
         val full = if (title.isNotBlank() && !body.startsWith(title)) "$title\n$body" else body
-        val label = appLabel(sbn.packageName)
+        val pkg = sbn.packageName
+        val label = appLabel(pkg)
+        val trusted = if (isFinancialApp(pkg, label)) label else null
         val postedAt = sbn.postTime
         scope.launch {
-            runCatching { applicationContext.repo.onNotification(sbn.packageName, label, full, postedAt) }
+            runCatching {
+                val repo = applicationContext.repo
+                val added = repo.onNotification(pkg, label, full, postedAt, trusted)
+                if (added != null && repo.prefs.inboxNotify.value) {
+                    InboxNotifier.show(applicationContext, added, repo.pendingCountNow())
+                }
+            }
         }
     }
 
@@ -65,6 +73,37 @@ class PaymentListenerService : NotificationListenerService() {
     }
 
     companion object {
+        /** 대화·메일 앱. 이런 곳의 알림은 은행 이름이 문구에 있을 때만 결제로 읽는다. */
+        private val CHAT_APPS = setOf(
+            "com.kakao.talk",
+            "com.samsung.android.messaging",
+            "com.google.android.apps.messaging",
+            "com.google.android.gm",
+            "com.samsung.android.email.provider",
+            "org.telegram.messenger",
+            "jp.naver.line.android",
+            "com.discord",
+            "com.instagram.android",
+            "com.facebook.orca",
+            "com.facebook.katana",
+        )
+
+        /** 앱 이름에 이런 낱말이 있으면 은행·카드·페이 앱으로 본다. */
+        private val FINANCE_WORDS = listOf("은행", "뱅크", "뱅킹", "카드", "페이", "증권", "토스", "머니", "Bank", "Pay", "Card")
+
+        /** 이름만으로 알기 어려운 금융 앱 */
+        private val FINANCE_PACKAGES = setOf(
+            "com.kakaobank.channel",
+            "viva.republica.toss",
+            "com.kakaopay.app",
+            "com.kebhana.hanapush",
+        )
+
+        fun isFinancialApp(pkg: String, label: String): Boolean {
+            if (pkg in CHAT_APPS || "페이스북" in label) return false
+            return pkg in FINANCE_PACKAGES || FINANCE_WORDS.any { label.contains(it, ignoreCase = true) }
+        }
+
         private val KNOWN_LABELS = mapOf(
             "com.kakao.talk" to "카카오톡",
             "viva.republica.toss" to "토스",

@@ -32,6 +32,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -39,6 +41,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -62,6 +65,7 @@ import com.gagyebu.app.core.PaymentParser
 import com.gagyebu.app.data.Category
 import com.gagyebu.app.data.Kind
 import com.gagyebu.app.data.SourceApp
+import com.gagyebu.app.notify.BudgetAlerter
 import com.gagyebu.app.notify.PaymentListenerService
 import com.gagyebu.app.repo
 import kotlinx.coroutines.flow.SharingStarted
@@ -70,6 +74,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
+import kotlin.math.roundToInt
 
 // ======================= 더보기 =======================
 
@@ -78,10 +83,19 @@ fun MoreScreen(onCategories: () -> Unit, onSources: () -> Unit, onParserTest: ()
     val context = LocalContext.current
     val repo = context.repo
     val budget by repo.prefs.budget.collectAsStateWithLifecycle()
+    val inboxNotifyOn by repo.prefs.inboxNotify.collectAsStateWithLifecycle()
+    val alertOn by repo.prefs.alertEnabled.collectAsStateWithLifecycle()
+    val threshold by repo.prefs.alertThreshold.collectAsStateWithLifecycle()
+    var sliderValue by remember(threshold) { mutableIntStateOf(threshold) }
     var listenerOn by remember { mutableStateOf(PaymentListenerService.isEnabled(context)) }
+    var canNotify by remember { mutableStateOf(BudgetAlerter.canNotify(context)) }
     var showBudget by remember { mutableStateOf(false) }
+    val askNotify = rememberNotificationPermissionRequest(onResult = { canNotify = it })
     LifecycleResumeEffect(Unit) {
         listenerOn = PaymentListenerService.isEnabled(context)
+        val nowCan = BudgetAlerter.canNotify(context)
+        if (nowCan && !canNotify) repo.requestBudgetCheck()
+        canNotify = nowCan
         onPauseOrDispose { }
     }
 
@@ -90,6 +104,87 @@ fun MoreScreen(onCategories: () -> Unit, onSources: () -> Unit, onParserTest: ()
         WhiteCard(Modifier.padding(horizontal = 16.dp), padding = 4.dp) {
             MenuRow("한 달 예산", if (budget > 0) won(budget) else "정하지 않음") { showBudget = true }
             MenuRow("카테고리 편집", "이모지·소분류", onClick = onCategories)
+        }
+        Spacer(Modifier.height(12.dp))
+        if ((alertOn || inboxNotifyOn) && !canNotify) {
+            Text(
+                "휴대폰 알림이 꺼져 있어서 알림을 띄울 수 없어요. 눌러서 켜기",
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = Palette.Orange,
+                modifier = Modifier
+                    .padding(start = 16.dp, end = 16.dp, bottom = 12.dp)
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Palette.OrangeSoft)
+                    .clickable {
+                        context.startActivity(
+                            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                                .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        )
+                    }
+                    .padding(12.dp),
+            )
+        }
+        WhiteCard(Modifier.padding(horizontal = 16.dp), padding = 16.dp) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("새 결제 알림", fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                    Text("대기함에 결제가 들어오면 폰 알림으로 알려줘요", fontSize = 12.sp, color = Palette.Muted)
+                }
+                Switch(
+                    checked = inboxNotifyOn,
+                    onCheckedChange = { on ->
+                        repo.prefs.setInboxNotify(on)
+                        if (on) askNotify()
+                    },
+                    colors = SwitchDefaults.colors(checkedTrackColor = Palette.Teal),
+                )
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+        WhiteCard(Modifier.padding(horizontal = 16.dp), padding = 16.dp) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("예산 알림", fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                    Text("목표 금액에 가까워지면 폰 알림으로 알려줘요", fontSize = 12.sp, color = Palette.Muted)
+                }
+                Switch(
+                    checked = alertOn,
+                    onCheckedChange = { on ->
+                        repo.setAlertEnabled(on)
+                        if (on) askNotify()
+                    },
+                    colors = SwitchDefaults.colors(checkedTrackColor = Palette.Teal),
+                )
+            }
+            if (alertOn) {
+                Spacer(Modifier.height(16.dp))
+                Text("예산의 ${sliderValue}%를 쓰면 알려드려요", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                Slider(
+                    value = sliderValue.toFloat(),
+                    onValueChange = { sliderValue = ((it / 5f).roundToInt() * 5).coerceIn(50, 100) },
+                    onValueChangeFinished = { repo.setAlertThreshold(sliderValue) },
+                    valueRange = 50f..100f,
+                    steps = 9,
+                    colors = SliderDefaults.colors(thumbColor = Palette.Teal, activeTrackColor = Palette.Teal),
+                )
+                Row {
+                    Text("50%", fontSize = 11.sp, color = Palette.Muted, modifier = Modifier.weight(1f))
+                    Text("100%", fontSize = 11.sp, color = Palette.Muted)
+                }
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "예산을 넘으면 한 번 더 알려드려요. 알림은 단계마다 한 달에 한 번만 와요.",
+                    fontSize = 12.sp,
+                    color = Palette.Muted,
+                )
+                if (budget <= 0) {
+                    Spacer(Modifier.height(8.dp))
+                    Text("먼저 위에서 한 달 예산을 정해 주세요.", fontSize = 13.sp, color = Palette.Orange)
+                }
+            }
         }
         Spacer(Modifier.height(12.dp))
         WhiteCard(Modifier.padding(horizontal = 16.dp), padding = 4.dp) {
@@ -112,7 +207,7 @@ fun MoreScreen(onCategories: () -> Unit, onSources: () -> Unit, onParserTest: ()
     }
 
     if (showBudget) {
-        BudgetDialog(budget, onSave = { repo.prefs.setBudget(it); showBudget = false }, onDismiss = { showBudget = false })
+        BudgetDialog(budget, onSave = { repo.setBudget(it); showBudget = false; askNotify() }, onDismiss = { showBudget = false })
     }
 }
 
@@ -414,7 +509,9 @@ fun ParserTestScreen(onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
     var text by remember { mutableStateOf(SAMPLE) }
     var message by remember { mutableStateOf<String?>(null) }
-    val parsed = remember(text) { PaymentParser.parse(text, LocalDateTime.now()) }
+    var fromBankApp by remember { mutableStateOf(true) }
+    val trusted = if (fromBankApp) "은행 앱" else null
+    val parsed = remember(text, trusted) { PaymentParser.parse(text, LocalDateTime.now(), trusted) }
     val fmt = DateTimeFormatter.ofPattern("M/d HH:mm")
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
@@ -431,6 +528,20 @@ fun ParserTestScreen(onBack: () -> Unit) {
             minLines = 6,
             modifier = Modifier.fillMaxWidth().padding(16.dp),
         )
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text("은행·카드·페이 앱에서 온 알림", fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                Text("끄면 카톡·문자로 온 알림처럼 더 엄격하게 읽어요", fontSize = 12.sp, color = Palette.Muted)
+            }
+            Switch(
+                checked = fromBankApp,
+                onCheckedChange = { fromBankApp = it; message = null },
+                colors = SwitchDefaults.colors(checkedTrackColor = Palette.Teal),
+            )
+        }
         WhiteCard(Modifier.padding(horizontal = 16.dp)) {
             if (parsed == null) {
                 Text("결제 알림으로 인식하지 못했어요", fontWeight = FontWeight.SemiBold, color = Palette.Orange)
@@ -453,8 +564,10 @@ fun ParserTestScreen(onBack: () -> Unit) {
                 Spacer(Modifier.height(12.dp))
                 Button(onClick = {
                     scope.launch {
-                        val added = context.repo.onNotification("manual.test", "인식 테스트", text, System.currentTimeMillis())
-                        message = if (added) "대기함에 넣었어요" else "이미 같은 결제가 대기함에 있어요"
+                        val added = context.repo.onNotification(
+                            "manual.test", "인식 테스트", text, System.currentTimeMillis(), trusted,
+                        )
+                        message = if (added != null) "대기함에 넣었어요" else "이미 같은 결제가 대기함에 있어요"
                     }
                 }) { Text("대기함에 넣어보기") }
                 message?.let {
