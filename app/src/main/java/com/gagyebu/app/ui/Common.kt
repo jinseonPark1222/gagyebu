@@ -190,6 +190,9 @@ object AppIcons {
     val Close by lazy { strokeIcon("close", "M6 6l12 12M18 6 6 18", width = 2f) }
     val Check by lazy { strokeIcon("check", "m5 12.5 4.5 4.5L19 7.5", width = 2f) }
     val Trash by lazy { strokeIcon("trash", "M4 7h16", "M9 7V4.5h6V7", "M6.5 7l1 13h9l1-13") }
+    val Calendar by lazy {
+        strokeIcon("calendar", "M5.5 5h13A1.5 1.5 0 0 1 20 6.5V19a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 19V6.5A1.5 1.5 0 0 1 5.5 5z", "M4 10h16", "M8 3v4M16 3v4")
+    }
     val Bell by lazy { strokeIcon("bell", "M6 16V11a6 6 0 1 1 12 0v5l1.5 2h-15z", "M10 20.5a2 2 0 0 0 4 0") }
 }
 

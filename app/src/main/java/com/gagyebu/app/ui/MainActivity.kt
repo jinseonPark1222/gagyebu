@@ -8,9 +8,8 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
@@ -54,7 +53,7 @@ object Routes {
     const val STATS = "stats"
     const val MORE = "more"
     const val ENTRY = "entry?id={id}&pendingId={pendingId}"
-    const val HISTORY = "history?cat={cat}&ym={ym}"
+    const val HISTORY = "history?cat={cat}&ym={ym}&cal={cal}"
     const val CATEGORIES = "categories"
     const val SOURCES = "sources"
     const val PARSER_TEST = "parsertest"
@@ -63,7 +62,8 @@ object Routes {
 
     fun entry(id: Long = -1L) = "entry?id=$id&pendingId=-1"
     fun entryFromPending(pendingId: Long) = "entry?id=-1&pendingId=$pendingId"
-    fun history(cat: Long? = null, ym: java.time.YearMonth? = null) = "history?cat=${cat ?: -1L}&ym=${ym ?: ""}"
+    fun history(cat: Long? = null, ym: java.time.YearMonth? = null, calendar: Boolean = false) =
+        "history?cat=${cat ?: -1L}&ym=${ym ?: ""}&cal=$calendar"
 }
 
 class MainActivity : ComponentActivity() {
@@ -115,29 +115,24 @@ private fun AppRoot(openInbox: Boolean, onInboxOpened: () -> Unit) {
             nav,
             startDestination = Routes.HOME,
             modifier = Modifier.padding(inner),
-            // 아이폰처럼: 아래 탭끼리는 바로 바뀌고, 안으로 들어가는 화면은 오른쪽에서 밀려 들어온다.
+            // 화면 전환: 아래 탭끼리는 바로 바뀌고, 안쪽 화면(더보기 메뉴·내역·입력 등)은 밀려 들어오지 않고 살짝 겹치듯 바뀐다.
             enterTransition = {
-                if (targetState.isTab()) EnterTransition.None
-                else slideInHorizontally(tween(PUSH_MS)) { it }
+                if (targetState.isTab() && initialState.isTab()) EnterTransition.None
+                else fadeIn(tween(FADE_MS))
             },
             exitTransition = {
-                if (targetState.isTab()) ExitTransition.None
-                else slideOutHorizontally(tween(PUSH_MS)) { -it / 4 } + fadeOut(tween(PUSH_MS), targetAlpha = 0.7f)
+                if (targetState.isTab() && initialState.isTab()) ExitTransition.None
+                else fadeOut(tween(FADE_MS))
             },
-            popEnterTransition = {
-                if (initialState.isTab()) EnterTransition.None
-                else slideInHorizontally(tween(PUSH_MS)) { -it / 4 }
-            },
-            popExitTransition = {
-                if (initialState.isTab()) ExitTransition.None
-                else slideOutHorizontally(tween(PUSH_MS)) { it }
-            },
+            popEnterTransition = { fadeIn(tween(FADE_MS)) },
+            popExitTransition = { fadeOut(tween(FADE_MS)) },
         ) {
             composable(Routes.HOME) {
                 HomeScreen(
                     onOpenInbox = { nav.switchTab(Routes.INBOX) },
                     onOpenItem = { id -> nav.navigate(Routes.entry(id)) },
                     onOpenHistory = { nav.navigate(Routes.history()) },
+                    onOpenCalendar = { nav.navigate(Routes.history(calendar = true)) },
                 )
             }
             composable(Routes.INBOX) {
@@ -163,6 +158,7 @@ private fun AppRoot(openInbox: Boolean, onInboxOpened: () -> Unit) {
                 arguments = listOf(
                     navArgument("cat") { type = NavType.LongType; defaultValue = -1L },
                     navArgument("ym") { type = NavType.StringType; defaultValue = "" },
+                    navArgument("cal") { type = NavType.BoolType; defaultValue = false },
                 ),
             ) {
                 HistoryScreen(
@@ -191,7 +187,7 @@ private fun AppRoot(openInbox: Boolean, onInboxOpened: () -> Unit) {
     }
 }
 
-private const val PUSH_MS = 300
+private const val FADE_MS = 180
 private val TAB_ROUTES = setOf(Routes.HOME, Routes.INBOX, Routes.STATS, Routes.MORE)
 private fun NavBackStackEntry.isTab() = destination.route in TAB_ROUTES
 

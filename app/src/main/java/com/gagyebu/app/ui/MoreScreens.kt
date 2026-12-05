@@ -297,32 +297,52 @@ fun MoreScreen(
     }
 }
 
-/** 한 달 시작일 고르기 (월급날 등). 1~28일 */
+/** 한 달 시작일 고르기 (월급날 등). 1~28일을 달력처럼 놓고 누른다. */
 @Composable
 private fun StartDayDialog(current: Int, onSave: (Int) -> Unit, onDismiss: () -> Unit) {
     var day by remember { mutableIntStateOf(current) }
     AlertDialog(
         onDismissRequest = onDismiss,
+        containerColor = Color.White,
         title = { Text("한 달 시작일") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text("월급날에 맞춰 한 달을 계산할 수 있어요. 예산·통계·내역이 이 날을 기준으로 나뉘어요.", fontSize = 13.sp, color = Palette.Muted)
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                    Spacer(Modifier.weight(1f))
-                    StepButton("−") { day = if (day <= 1) 28 else day - 1 }
-                    Text(
-                        "매달 ${day}일",
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.Bold,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.width(110.dp),
-                    )
-                    StepButton("+") { day = if (day >= 28) 1 else day + 1 }
-                    Spacer(Modifier.weight(1f))
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("월급날에 맞춰 한 달을 나눌 수 있어요. 예산·통계·내역이 이 날을 기준으로 바뀌어요.", fontSize = 13.sp, color = Palette.Muted)
+                (1..28).chunked(7).forEach { week ->
+                    Row(Modifier.fillMaxWidth()) {
+                        week.forEach { d ->
+                            val selected = d == day
+                            Box(
+                                Modifier.weight(1f).height(40.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Box(
+                                    Modifier
+                                        .size(36.dp)
+                                        .clip(RoundedCornerShape(50))
+                                        .background(if (selected) Palette.Teal else Color.Transparent)
+                                        .clickable { day = d },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        "$d",
+                                        fontSize = 15.sp,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                                        color = if (selected) Color.White else Palette.Ink,
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
-                if (day != 1) {
-                    Text("예: ${day}일 ~ 다음 달 ${day - 1}일이 한 달이에요", fontSize = 12.sp, color = Palette.Muted)
-                }
+                Text(
+                    if (day == 1) "매달 1일 ~ 말일이 한 달이에요"
+                    else "매달 ${day}일 ~ 다음 달 ${day - 1}일이 한 달이에요",
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Palette.TealDark,
+                )
+                Text("29~31일은 없는 달이 있어서 고를 수 없어요.", fontSize = 12.sp, color = Palette.Muted)
             }
         },
         confirmButton = { TextButton(onClick = { onSave(day) }) { Text("저장") } },

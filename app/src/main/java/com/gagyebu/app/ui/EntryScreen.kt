@@ -224,14 +224,14 @@ fun EntryScreen(onClose: () -> Unit, onEditCategories: () -> Unit, vm: EntryView
     var showDate by remember { mutableStateOf(false) }
     var showTime by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
-    // 새로 입력할 때는 금액부터 넣으니 계산기를 바로 띄우고, 저장된 내역을 열면 금액을 눌렀을 때만 띄운다.
-    var keypadOpen by rememberSaveable { mutableStateOf(vm.isNew) }
+    // 계산기는 금액을 눌렀을 때만 띄운다. 처음에는 화면 전체가 보이게.
+    var keypadOpen by rememberSaveable { mutableStateOf(false) }
     val focusManager = LocalFocusManager.current
     fun openKeypad() {
         focusManager.clearFocus()
         keypadOpen = true
     }
-    BackHandler(enabled = keypadOpen && !vm.isNew) { keypadOpen = false }
+    BackHandler(enabled = keypadOpen) { keypadOpen = false }
 
     val parents = cats.filter { it.kind == st.kind && it.parentId == null && !it.archived }
     val subs = st.parentId?.let { pid -> cats.filter { it.parentId == pid && !it.archived } }.orEmpty()
@@ -297,7 +297,14 @@ fun EntryScreen(onClose: () -> Unit, onEditCategories: () -> Unit, vm: EntryView
                     fontWeight = FontWeight.Bold,
                     color = if (isIncome) Palette.Blue else Palette.Ink,
                 )
-                if (!keypadOpen) Text("금액을 누르면 계산기가 열려요", fontSize = 12.sp, color = Palette.Muted)
+                if (!keypadOpen) {
+                    Text(
+                        if (result == 0L) "여기를 눌러 금액을 입력해요" else "금액을 누르면 계산기가 열려요",
+                        fontSize = 12.sp,
+                        color = if (result == 0L) Palette.Teal else Palette.Muted,
+                        fontWeight = if (result == 0L) FontWeight.SemiBold else FontWeight.Normal,
+                    )
+                }
                 st.error?.let { Text(it, fontSize = 13.sp, color = Palette.Orange) }
             }
 
@@ -390,14 +397,8 @@ fun EntryScreen(onClose: () -> Unit, onEditCategories: () -> Unit, vm: EntryView
         }
 
         if (keypadOpen) {
-            // '완료'는 계산기만 닫는다. 새로 입력 중이면 바로 저장까지 한다.
-            Keypad(onKey = vm::press, onDone = {
-                if (vm.isNew) {
-                    vm.save(onClose)
-                } else {
-                    keypadOpen = false
-                }
-            })
+            // '완료'는 계산기만 닫는다. 카테고리·메모를 고른 뒤 저장한다.
+            Keypad(onKey = vm::press, onDone = { keypadOpen = false })
         } else {
             Button(
                 onClick = { vm.save(onClose) },

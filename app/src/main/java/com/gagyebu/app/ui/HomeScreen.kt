@@ -2,6 +2,7 @@ package com.gagyebu.app.ui
 
 import android.app.Application
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -125,6 +126,7 @@ fun HomeScreen(
     onOpenInbox: () -> Unit,
     onOpenItem: (Long) -> Unit,
     onOpenHistory: () -> Unit,
+    onOpenCalendar: () -> Unit,
     vm: HomeViewModel = viewModel(),
 ) {
     val s by vm.state.collectAsStateWithLifecycle()
@@ -149,12 +151,26 @@ fun HomeScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
-            Text(
-                s.periodLabel,
-                fontSize = 22.sp,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(start = 4.dp, top = 18.dp, bottom = 2.dp),
-            )
+            Row(
+                Modifier.fillMaxWidth().padding(start = 4.dp, top = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(s.periodLabel, fontSize = 22.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                Row(
+                    Modifier
+                        .height(40.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(Color.White)
+                        .border(1.dp, Palette.Border, RoundedCornerShape(50))
+                        .clickable(onClick = onOpenCalendar)
+                        .padding(horizontal = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(AppIcons.Calendar, contentDescription = null, tint = Palette.Teal, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("달력", fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Palette.Ink)
+                }
+            }
         }
         item { ListenerPermissionCard() }
         item { BudgetCard(s, onSetBudget = { showBudget = true }) }

@@ -179,3 +179,23 @@ class DuplicateAndChatTest {
         assertEquals(16500L, PaymentParser.parse(kakao, posted, strictChat = true)?.amount)
     }
 }
+
+class BrandCategoriesTest {
+    @Test fun knownBrands() {
+        assertEquals("카페", BrandCategories.guess("스타벅스 강남R점"))
+        assertEquals("카페", BrandCategories.guess("메가MGC커피 오산점"))
+        assertEquals("식비>장보기", BrandCategories.guess("(주)코스트코코리아"))
+        assertEquals("식비>외식", BrandCategories.guess("삼동소바 오산갈곶점"))
+        assertEquals("식비>배달", BrandCategories.guess("배달의민족"))
+    }
+
+    @Test fun similarNamesStayApart() {
+        assertEquals("생활", BrandCategories.guess("이마트24 역삼점"))
+        assertEquals("식비>장보기", BrandCategories.guess("이마트 동탄점"))
+        assertEquals("교통", BrandCategories.guess("KTX 서울역"))
+        assertEquals("주거·통신", BrandCategories.guess("KT 통신요금"))
+        assertEquals("생활", BrandCategories.guess("CU강남역점"))
+        assertNull(BrandCategories.guess("CUCKOO"))
+        assertNull(BrandCategories.guess("카카오페이"))
+    }
+}

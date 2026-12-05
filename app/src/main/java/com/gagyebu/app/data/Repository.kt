@@ -2,6 +2,7 @@ package com.gagyebu.app.data
 
 import android.content.Context
 import androidx.core.content.edit
+import com.gagyebu.app.core.BrandCategories
 import com.gagyebu.app.core.DuplicateChecker
 import com.gagyebu.app.core.MerchantKey
 import com.gagyebu.app.core.ParsedPayment
@@ -15,6 +16,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.time.Instant
@@ -243,7 +245,8 @@ class Repository(private val db: AppDatabase, val prefs: Prefs) {
     val pendingList: Flow<List<PendingPayment>> = db.pending().observeByStatus(PendingStatus.PENDING)
     val discardedList: Flow<List<PendingPayment>> = db.pending().observeByStatus(PendingStatus.DISCARDED)
     val pendingCount: Flow<Int> = db.pending().observePendingCount()
-    val sources: Flow<List<SourceApp>> = db.pending().observeSources()
+    val sources: Flow<List<SourceApp>> =
+        db.pending().observeSources().map { list -> list.filter { it.sourcePackage != FIXED_SOURCE } }
 
     fun recent(limit: Int = 30): Flow<List<LedgerItem>> = db.ledger().observeRecent(limit)
 
@@ -284,12 +287,22 @@ class Repository(private val db: AppDatabase, val prefs: Prefs) {
             // 같은 앱이 같은 알림을 다시 띄운 경우(업데이트)는 그냥 무시한다.
             if (dup.sourcePackage == pkg && dup.rawText == text) return null
             val labels = (dup.mergedLabels.split(",").filter { it.isNotBlank() } + label).distinct()
+            // 먼저 온 알림에 가게 이름이 없거나 결제사 이름뿐이면(예: 카카오페이 메일) 나중 알림의 가게 이름을 쓴다
+            val dupUnknown = dup.merchant.isBlank() || dup.merchant == dup.issuer
+            val newUnknown = parsed.merchant.isBlank() || parsed.merchant == parsed.issuer
+            val merchant = if (dupUnknown && !newUnknown) parsed.merchant else dup.merchant
+            val kind = if (parsed.type == TxType.INCOME) Kind.INCOME else Kind.EXPENSE
             db.pending().update(
                 dup.copy(
                     mergedCount = dup.mergedCount + 1,
                     mergedLabels = labels.joinToString(","),
-                    merchant = dup.merchant.ifBlank { parsed.merchant },
+                    merchant = merchant,
                     cardLast4 = dup.cardLast4 ?: parsed.cardLast4,
+                    suggestedCategoryId = if (merchant != dup.merchant) {
+                        suggestCategory(merchant, kind) ?: dup.suggestedCategoryId
+                    } else {
+                        dup.suggestedCategoryId
+                    },
                 )
             )
             return null
@@ -565,11 +578,26 @@ class Repository(private val db: AppDatabase, val prefs: Prefs) {
     /** 기억해 둔 가맹점이면 그 카테고리. 지운 카테고리나 종류가 다른 카테고리는 무시한다. */
     suspend fun suggestCategory(merchant: String, kind: String): Long? {
         if (merchant.isBlank()) return null
+        // 1) 내가 전에 분류한 가게
         val rule = db.rules().get(MerchantKey.exact(merchant))
             ?: db.rules().get("b:" + MerchantKey.brand(merchant))
-            ?: return null
-        val cat = db.categories().get(rule.categoryId) ?: return null
-        return if (!cat.archived && cat.kind == kind) cat.id else null
+        if (rule != null) {
+            val cat = db.categories().get(rule.categoryId)
+            if (cat != null && !cat.archived && cat.kind == kind) return cat.id
+        }
+        // 2) 많이 가는 브랜드·가게 종류 (스타벅스 → 카페, 코스트코 → 식비>장보기)
+        if (kind != Kind.EXPENSE) return null
+        val path = BrandCategories.guess(merchant) ?: return null
+        return categoryByPath(path)
+    }
+
+    /** "식비>외식" 같은 이름 경로로 카테고리 찾기. 소분류가 없으면 대분류, 대분류도 없으면 null */
+    private suspend fun categoryByPath(path: String): Long? {
+        val names = path.split(">")
+        val all = db.categories().all().filter { !it.archived && it.kind == Kind.EXPENSE }
+        val parent = all.firstOrNull { it.parentId == null && it.name == names[0] } ?: return null
+        val child = names.getOrNull(1)?.let { n -> all.firstOrNull { it.parentId == parent.id && it.name == n } }
+        return (child ?: parent).id
     }
 
     suspend fun rememberMerchant(merchant: String, categoryId: Long) {

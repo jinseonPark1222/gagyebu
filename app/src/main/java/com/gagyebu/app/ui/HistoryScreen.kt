@@ -88,7 +88,7 @@ class HistoryViewModel(app: Application, handle: SavedStateHandle) : AndroidView
     )
     private val query = MutableStateFlow("")
     private val catFilter = MutableStateFlow(handle.get<Long>("cat")?.takeIf { it != -1L })
-    private val calendar = MutableStateFlow(false)
+    private val calendar = MutableStateFlow(handle.get<Boolean>("cal") ?: false)
     private val selectedDay = MutableStateFlow<LocalDate?>(LocalDate.now())
 
     private data class Base(val ym: YearMonth, val sd: Int, val items: List<LedgerItem>, val cats: List<Category>)
@@ -196,7 +196,11 @@ fun HistoryScreen(onBack: () -> Unit, onOpenItem: (Long) -> Unit, vm: HistoryVie
             }
         }
 
-        if (s.calendar) CalendarView(s, vm::selectDay, onOpenItem) else ListView(s, vm, onOpenItem)
+        if (s.calendar) {
+            CalendarView(s, vm::selectDay, onOpenItem, onClearFilter = { vm.setCat(null); vm.setQuery("") })
+        } else {
+            ListView(s, vm, onOpenItem)
+        }
     }
 }
 
@@ -257,7 +261,9 @@ private fun DayCard(g: DayGroup, onOpenItem: (Long) -> Unit) {
         Row(Modifier.fillMaxWidth().padding(bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(dayLabel(g.date), fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Palette.Sub, modifier = Modifier.weight(1f))
             if (g.income > 0) Text("+${num(g.income)}  ", fontSize = 12.sp, color = Palette.Blue)
-            if (g.expense != 0L) Text("−${num(g.expense)}", fontSize = 12.sp, color = Palette.Muted)
+            if (g.expense > 0) Text("−${num(g.expense)}", fontSize = 12.sp, color = Palette.Muted)
+            // 승인 취소만 있는 날은 돌려받은 돈으로 보여준다
+            if (g.expense < 0) Text("+${num(-g.expense)}", fontSize = 12.sp, color = Palette.Blue)
         }
         g.rows.forEach { row -> ItemRowView(row) { onOpenItem(row.id) } }
     }
@@ -276,7 +282,12 @@ private fun shortWon(n: Long): String = when {
 }
 
 @Composable
-private fun CalendarView(s: HistoryState, onSelect: (LocalDate) -> Unit, onOpenItem: (Long) -> Unit) {
+private fun CalendarView(
+    s: HistoryState,
+    onSelect: (LocalDate) -> Unit,
+    onOpenItem: (Long) -> Unit,
+    onClearFilter: () -> Unit,
+) {
     val first = Periods.start(s.period, s.startDay)
     val last = Periods.lastDay(s.period, s.startDay)
     // 일요일부터 시작하는 주 단위로 칸을 만든다
@@ -290,6 +301,30 @@ private fun CalendarView(s: HistoryState, onSelect: (LocalDate) -> Unit, onOpenI
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        if (s.catFilter != null || s.query.isNotBlank()) {
+            item {
+                val catName = when (s.catFilter) {
+                    null -> null
+                    FILTER_UNCATEGORIZED -> "미분류"
+                    else -> s.filterCats.firstOrNull { it.id == s.catFilter }?.let { "${it.emoji} ${it.name}" }
+                }
+                Row(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Palette.TealSoft).padding(start = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        listOfNotNull(catName, s.query.takeIf { it.isNotBlank() }?.let { "'$it' 검색" }).joinToString(" · ") + "만 보는 중",
+                        fontSize = 13.sp,
+                        color = Palette.TealDark,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 1,
+                    )
+                    androidx.compose.material3.TextButton(onClick = onClearFilter) {
+                        Text("전체 보기", fontSize = 13.sp, color = Palette.Teal, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+        }
         item {
             WhiteCard(padding = 12.dp) {
                 Row(Modifier.fillMaxWidth()) {
@@ -319,8 +354,10 @@ private fun CalendarView(s: HistoryState, onSelect: (LocalDate) -> Unit, onOpenI
                                     .padding(top = 6.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
                             ) {
+                                // 시작일이 1일이 아니면 달이 바뀌는 날에 '1/1'처럼 달을 붙인다
+                                val showMonth = s.startDay != 1 && inPeriod && (d == first || d.dayOfMonth == 1)
                                 Text(
-                                    "${d.dayOfMonth}",
+                                    if (showMonth) "${d.monthValue}/${d.dayOfMonth}" else "${d.dayOfMonth}",
                                     fontSize = 13.sp,
                                     fontWeight = if (d == today) FontWeight.Bold else FontWeight.Normal,
                                     color = when {
@@ -331,8 +368,9 @@ private fun CalendarView(s: HistoryState, onSelect: (LocalDate) -> Unit, onOpenI
                                     },
                                 )
                                 if (inPeriod && sums != null) {
-                                    if (sums.first != 0L) Text("−${shortWon(sums.first)}", fontSize = 10.sp, color = Palette.Sub, maxLines = 1)
-                                    if (sums.second > 0) Text("+${shortWon(sums.second)}", fontSize = 10.sp, color = Palette.Blue, maxLines = 1)
+                                    if (sums.first > 0) Text("−${shortWon(sums.first)}", fontSize = 10.sp, color = Palette.Sub, maxLines = 1)
+                                    val back = sums.second + if (sums.first < 0) -sums.first else 0L
+                                    if (back > 0) Text("+${shortWon(back)}", fontSize = 10.sp, color = Palette.Blue, maxLines = 1)
                                 }
                             }
                         }
