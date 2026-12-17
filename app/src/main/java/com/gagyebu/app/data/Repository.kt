@@ -171,62 +171,6 @@ class Prefs(context: Context) {
 
     private val _catBudgets = MutableStateFlow(catBudgetsFromJson(sp.getString("cat_budgets", null)))
     val catBudgets: StateFlow<Map<Long, Long>> = _catBudgets
-    // ---------- 카드 ----------
-
-    /** 카드 추가·고치기 (id 0이면 새로) */
-    fun saveCard(card: PayCard): Long {
-        val list = prefs.cards.value
-        return if (card.id == 0L) {
-            val id = (list.maxOfOrNull { it.id } ?: 0L) + 1
-            prefs.setCards(list + card.copy(id = id))
-            id
-        } else {
-            val old = list.firstOrNull { it.id == card.id }
-            prefs.setCards(list.map { if (it.id == card.id) card else it })
-            if (old?.budget != card.budget) {
-                prefs.setCardAlertLevelSent(currentPeriod(), card.id, 0)
-                requestBudgetCheck()
-            }
-            card.id
-        }
-    }
-
-    /** 카드 지우기: 목록에서만 숨긴다 (지난 내역의 카드 이름은 남음) */
-    fun archiveCard(id: Long) = prefs.setCards(prefs.cards.value.map { if (it.id == id) it.copy(archived = true, budget = 0) else it })
-
-    private val cardLock = Mutex()
-
-    /**
-     * 결제 알림의 카드사·끝자리로 카드를 찾는다. 처음 보는 카드면 '신한체크 1234'처럼 만들어 둔다.
-     * 카드 정보가 없는 알림(카카오뱅크 이체 등)은 null.
-     */
-    suspend fun cardFor(issuer: String?, last4: String?): Long? = cardLock.withLock {
-        val iss = issuer?.trim()?.ifBlank { null }
-        val l4 = last4?.trim()?.ifBlank { null }
-        if (iss == null && l4 == null) return@withLock null
-        // 지운 카드도 찾는다: 지운 카드의 알림이면 카드를 비워 두고 다시 만들지 않는다
-        val all = prefs.cards.value.sortedBy { it.archived }
-        val found = if (l4 != null) {
-            all.firstOrNull { it.last4 == l4 }
-        } else {
-            all.firstOrNull { it.last4 == null && it.issuer == iss }
-        }
-        if (found != null) return@withLock if (found.archived) null else found.id
-        saveCard(PayCard(id = 0, name = listOfNotNull(iss ?: "카드", l4).joinToString(" "), last4 = l4, issuer = iss))
-    }
-
-    suspend fun cardFor(p: PendingPayment): Long? =
-        if (p.txType == TxType.INCOME.name || p.sourcePackage == FIXED_SOURCE) null else cardFor(p.issuer, p.cardLast4)
-
-    /** 기간 동안 카드별로 쓴 돈 (저축 빼고) */
-    suspend fun periodSpentByCard(ym: YearMonth): Map<Long, Long> {
-        val saving = savingIds(db.categories().all())
-        return db.ledger().rangeList(periodStartMillis(ym), periodEndMillis(ym))
-            .filter { it.kind == Kind.EXPENSE && it.cardId != null && it.categoryId !in saving }
-            .groupBy { it.cardId!! }
-            .mapValues { (_, v) -> v.sumOf { it.amount } }
-    }
-
     fun setCatBudget(categoryId: Long, amount: Long) {
         val next = if (amount > 0) _catBudgets.value + (categoryId to amount) else _catBudgets.value - categoryId
         sp.edit { putString("cat_budgets", catBudgetsToJson(next)) }
@@ -389,6 +333,62 @@ class Repository(private val db: AppDatabase, val prefs: Prefs) {
     }
 
     /** 예산이나 알림 설정을 바꾸면 이번 기간 알림 기록을 지우고 다시 계산한다. */
+    // ---------- 카드 ----------
+
+    /** 카드 추가·고치기 (id 0이면 새로) */
+    fun saveCard(card: PayCard): Long {
+        val list = prefs.cards.value
+        return if (card.id == 0L) {
+            val id = (list.maxOfOrNull { it.id } ?: 0L) + 1
+            prefs.setCards(list + card.copy(id = id))
+            id
+        } else {
+            val old = list.firstOrNull { it.id == card.id }
+            prefs.setCards(list.map { if (it.id == card.id) card else it })
+            if (old?.budget != card.budget) {
+                prefs.setCardAlertLevelSent(currentPeriod(), card.id, 0)
+                requestBudgetCheck()
+            }
+            card.id
+        }
+    }
+
+    /** 카드 지우기: 목록에서만 숨긴다 (지난 내역의 카드 이름은 남음) */
+    fun archiveCard(id: Long) = prefs.setCards(prefs.cards.value.map { if (it.id == id) it.copy(archived = true, budget = 0) else it })
+
+    private val cardLock = Mutex()
+
+    /**
+     * 결제 알림의 카드사·끝자리로 카드를 찾는다. 처음 보는 카드면 '신한체크 1234'처럼 만들어 둔다.
+     * 카드 정보가 없는 알림(카카오뱅크 이체 등)은 null.
+     */
+    suspend fun cardFor(issuer: String?, last4: String?): Long? = cardLock.withLock {
+        val iss = issuer?.trim()?.ifBlank { null }
+        val l4 = last4?.trim()?.ifBlank { null }
+        if (iss == null && l4 == null) return@withLock null
+        // 지운 카드도 찾는다: 지운 카드의 알림이면 카드를 비워 두고 다시 만들지 않는다
+        val all = prefs.cards.value.sortedBy { it.archived }
+        val found = if (l4 != null) {
+            all.firstOrNull { it.last4 == l4 }
+        } else {
+            all.firstOrNull { it.last4 == null && it.issuer == iss }
+        }
+        if (found != null) return@withLock if (found.archived) null else found.id
+        saveCard(PayCard(id = 0, name = listOfNotNull(iss ?: "카드", l4).joinToString(" "), last4 = l4, issuer = iss))
+    }
+
+    suspend fun cardFor(p: PendingPayment): Long? =
+        if (p.txType == TxType.INCOME.name || p.sourcePackage == FIXED_SOURCE) null else cardFor(p.issuer, p.cardLast4)
+
+    /** 기간 동안 카드별로 쓴 돈 (저축 빼고) */
+    suspend fun periodSpentByCard(ym: YearMonth): Map<Long, Long> {
+        val saving = savingIds(db.categories().all())
+        return db.ledger().rangeList(periodStartMillis(ym), periodEndMillis(ym))
+            .filter { it.kind == Kind.EXPENSE && it.cardId != null && it.categoryId !in saving }
+            .groupBy { it.cardId!! }
+            .mapValues { (_, v) -> v.sumOf { it.amount } }
+    }
+
     fun setCatBudget(categoryId: Long, amount: Long) {
         prefs.setCatBudget(categoryId, amount)
         prefs.setCatAlertLevelSent(currentPeriod(), categoryId, 0)

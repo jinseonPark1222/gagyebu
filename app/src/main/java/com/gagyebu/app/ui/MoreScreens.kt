@@ -332,11 +332,15 @@ private fun DisplaySettingsCard(budget: Long) {
     WhiteCard(Modifier.padding(horizontal = 16.dp), padding = 16.dp) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("화면 모드", fontSize = 15.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
-            val modes = listOf("system" to "시스템", "light" to "밝게", "dark" to "어둡게")
+            // 밝게/어둡게 두 가지만. 처음엔 폰 설정을 따르고, 고르면 그걸로 고정
             SmallSegment(
-                options = modes.map { it.second },
-                selected = modes.indexOfFirst { it.first == theme }.coerceAtLeast(0),
-                onSelect = { prefs.setTheme(modes[it].first) },
+                options = listOf("밝게", "어둡게"),
+                selected = when (theme) {
+                    "dark" -> 1
+                    "light" -> 0
+                    else -> if (Palette.dark) 1 else 0
+                },
+                onSelect = { prefs.setTheme(if (it == 1) "dark" else "light") },
             )
         }
         Spacer(Modifier.height(18.dp))
