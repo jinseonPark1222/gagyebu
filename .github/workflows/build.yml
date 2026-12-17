@@ -18,10 +18,20 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
 
+      # app/build.gradle.kts의 versionName을 읽어서 결과 파일 이름에 붙인다 (예: gagyebu-0.5.2)
+      - name: Read version
+        shell: bash
+        run: |
+          VERSION=$(grep -oE 'versionName *= *"[^"]+"' app/build.gradle.kts | head -1 | sed -E 's/.*"([^"]+)"/\1/')
+          [ -z "$VERSION" ] && VERSION=unknown
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "## 가계부 $VERSION" >> "$GITHUB_STEP_SUMMARY"
+
       - name: Test and build
         shell: bash
         run: bash ./gradlew testDebugUnitTest assembleDebug --no-daemon 2>&1 | tee build.log
 
+      # 실패하면 오류 줄을 화면 맨 위(최대 10개)와 실행 요약(전부)에 보여준다.
       - name: Show errors
         if: failure()
         shell: bash
@@ -29,9 +39,22 @@ jobs:
           grep -E "^e: |error:|What went wrong|Could not|FAILED" -A2 build.log | head -40 | while IFS= read -r line; do
             [ -n "$line" ] && echo "::error::${line}"
           done
+          {
+            echo "### 빌드 오류"
+            echo '```'
+            grep -E "^e: |error:|What went wrong|Could not" build.log | sed 's#file:///home/runner/work/[^/]*/[^/]*/##' | head -200
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
           true
+
+      - name: Name APK with version
+        shell: bash
+        run: |
+          mkdir -p out
+          cp app/build/outputs/apk/debug/app-debug.apk "out/gagyebu-${VERSION}.apk"
+          echo "APK: gagyebu-${VERSION}.apk" >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: gagyebu-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: gagyebu-${{ env.VERSION }}
+          path: out/gagyebu-${{ env.VERSION }}.apk
