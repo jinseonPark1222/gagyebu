@@ -12,6 +12,8 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -91,6 +93,7 @@ class MainActivity : ComponentActivity() {
         intent?.getStringExtra(InboxNotifier.EXTRA_OPEN) == InboxNotifier.OPEN_INBOX
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AppRoot(openInbox: Boolean, onInboxOpened: () -> Unit) {
     val nav = rememberNavController()
@@ -114,7 +117,7 @@ private fun AppRoot(openInbox: Boolean, onInboxOpened: () -> Unit) {
         NavHost(
             nav,
             startDestination = Routes.HOME,
-            modifier = Modifier.padding(inner),
+            modifier = Modifier.padding(inner).consumeWindowInsets(inner),
             // 화면 전환: 아래 탭끼리는 바로 바뀌고, 안쪽 화면(더보기 메뉴·내역·입력 등)은 밀려 들어오지 않고 살짝 겹치듯 바뀐다.
             enterTransition = {
                 if (targetState.isTab() && initialState.isTab()) EnterTransition.None

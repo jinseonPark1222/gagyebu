@@ -8,6 +8,10 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -216,7 +220,7 @@ private fun prettyExpr(expr: String): String =
         .replace("+", " + ")
         .replace("-", " − ")
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun EntryScreen(onClose: () -> Unit, onEditCategories: () -> Unit, vm: EntryViewModel = viewModel()) {
     val st by vm.state.collectAsStateWithLifecycle()
@@ -238,7 +242,11 @@ fun EntryScreen(onClose: () -> Unit, onEditCategories: () -> Unit, vm: EntryView
     val result = maxOf(0L, Calculator.evaluate(st.expr))
     val isIncome = st.kind == Kind.INCOME
 
-    Column(Modifier.fillMaxSize()) {
+    // 사용처·메모를 쓰느라 키보드가 올라와 있으면 화면을 키보드 위로 줄이고 큰 금액·아래 저장 버튼을 줄인다
+    // (위쪽 '저장' 버튼은 그대로 있다)
+    val typing = WindowInsets.isImeVisible
+
+    Column(Modifier.fillMaxSize().imePadding()) {
         // 상단 줄
         Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onClose) { Icon(AppIcons.Left, contentDescription = "뒤로", tint = Palette.Sub) }
@@ -293,11 +301,11 @@ fun EntryScreen(onClose: () -> Unit, onEditCategories: () -> Unit, vm: EntryView
                 )
                 Text(
                     (if (isIncome) "+" else if (st.negative) "취소 " else "") + won(result),
-                    fontSize = 38.sp,
+                    fontSize = if (typing) 26.sp else 38.sp,
                     fontWeight = FontWeight.Bold,
                     color = if (isIncome) Palette.Blue else Palette.Ink,
                 )
-                if (!keypadOpen) {
+                if (!keypadOpen && !typing) {
                     Text(
                         if (result == 0L) "여기를 눌러 금액을 입력해요" else "금액을 누르면 계산기가 열려요",
                         fontSize = 12.sp,
@@ -399,7 +407,7 @@ fun EntryScreen(onClose: () -> Unit, onEditCategories: () -> Unit, vm: EntryView
         if (keypadOpen) {
             // '완료'는 계산기만 닫는다. 카테고리·메모를 고른 뒤 저장한다.
             Keypad(onKey = vm::press, onDone = { keypadOpen = false })
-        } else {
+        } else if (!typing) {
             Button(
                 onClick = { vm.save(onClose) },
                 shape = RoundedCornerShape(14.dp),
