@@ -8,6 +8,8 @@ import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import androidx.room.Update
 import kotlinx.coroutines.flow.Flow
 
@@ -142,7 +144,7 @@ interface MerchantRuleDao {
 
 @Database(
     entities = [Category::class, LedgerItem::class, PendingPayment::class, MerchantRule::class],
-    version = 1,
+    version = 2,
     exportSchema = false,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -153,6 +155,15 @@ abstract class AppDatabase : RoomDatabase() {
 
     companion object {
         fun build(context: Context): AppDatabase =
-            Room.databaseBuilder(context, AppDatabase::class.java, "gagyebu.db").build()
+            Room.databaseBuilder(context, AppDatabase::class.java, "gagyebu.db")
+                .addMigrations(MIGRATION_1_2)
+                .build()
+
+        /** 0.5.1: 내역에 '낸 카드' 칸 추가. 기존 내역은 그대로 두고 카드는 비워 둔다 */
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE ledger ADD COLUMN cardId INTEGER")
+            }
+        }
     }
 }

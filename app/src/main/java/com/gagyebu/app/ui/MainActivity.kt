@@ -58,7 +58,9 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.gagyebu.app.BuildConfig
 import com.gagyebu.app.GagyebuApp
+import androidx.compose.runtime.setValue
 import com.gagyebu.app.notify.InboxNotifier
 import com.gagyebu.app.repo
 import com.gagyebu.app.widget.BudgetWidget
@@ -72,7 +74,9 @@ object Routes {
     const val STATS = "stats"
     const val MORE = "more"
     const val ENTRY = "entry?id={id}&pendingId={pendingId}&date={date}"
-    const val HISTORY = "history?cat={cat}&ym={ym}&cal={cal}"
+    const val HISTORY = "history?cat={cat}&ym={ym}&cal={cal}&card={card}"
+    const val CARDS = "cards"
+    const val PATCH = "patch"
     const val CATEGORIES = "categories"
     const val SOURCES = "sources"
     const val PARSER_TEST = "parsertest"
@@ -82,8 +86,8 @@ object Routes {
     fun entry(id: Long = -1L) = "entry?id=$id&pendingId=-1&date="
     fun entryOn(date: java.time.LocalDate) = "entry?id=-1&pendingId=-1&date=$date"
     fun entryFromPending(pendingId: Long) = "entry?id=-1&pendingId=$pendingId&date="
-    fun history(cat: Long? = null, ym: java.time.YearMonth? = null, calendar: Boolean = false) =
-        "history?cat=${cat ?: -1L}&ym=${ym ?: ""}&cal=$calendar"
+    fun history(cat: Long? = null, ym: java.time.YearMonth? = null, calendar: Boolean = false, card: Long? = null) =
+        "history?cat=${cat ?: -1L}&ym=${ym ?: ""}&cal=$calendar&card=${card ?: -1L}"
 }
 
 class MainActivity : ComponentActivity() {
@@ -168,6 +172,31 @@ private fun AppRoot(openTarget: String?, onOpened: () -> Unit) {
         }
     }
 
+    // 업데이트 뒤 처음 열면 바뀐 점을 한 번 보여준다 (새로 깐 경우는 안 보여줌)
+    val prefs = context.repo.prefs
+    var whatsNewSince by remember { mutableStateOf<String?>(null) }
+    var showWhatsNew by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        val seen = prefs.seenVersion
+        val current = BuildConfig.VERSION_NAME
+        if (seen != current) {
+            val info = runCatching { context.packageManager.getPackageInfo(context.packageName, 0) }.getOrNull()
+            val freshInstall = info != null && info.firstInstallTime == info.lastUpdateTime
+            prefs.seenVersion = current
+            if (!freshInstall) {
+                whatsNewSince = seen
+                showWhatsNew = true
+            }
+        }
+    }
+    if (showWhatsNew) {
+        WhatsNewDialog(
+            sinceVersion = whatsNewSince,
+            onAll = { showWhatsNew = false; nav.navigate(Routes.PATCH) },
+            onDismiss = { showWhatsNew = false },
+        )
+    }
+
     Scaffold(
         containerColor = Palette.Bg,
         contentColor = Palette.Ink,
@@ -215,7 +244,10 @@ private fun AppRoot(openTarget: String?, onOpened: () -> Unit) {
                 )
             }
             composable(Routes.STATS) {
-                StatsScreen(onOpenHistory = { cat, ym -> nav.navigate(Routes.history(cat, ym)) })
+                StatsScreen(
+                    onOpenHistory = { cat, ym -> nav.navigate(Routes.history(cat, ym)) },
+                    onOpenCard = { card, ym -> nav.navigate(Routes.history(ym = ym, card = card)) },
+                )
             }
             composable(Routes.MORE) {
                 MoreScreen(
@@ -224,6 +256,8 @@ private fun AppRoot(openTarget: String?, onOpened: () -> Unit) {
                     onParserTest = { nav.navigate(Routes.PARSER_TEST) },
                     onFixed = { nav.navigate(Routes.FIXED) },
                     onSavings = { nav.navigate(Routes.SAVINGS) },
+                    onCards = { nav.navigate(Routes.CARDS) },
+                    onPatchNotes = { nav.navigate(Routes.PATCH) },
                 )
             }
             composable(
@@ -232,6 +266,7 @@ private fun AppRoot(openTarget: String?, onOpened: () -> Unit) {
                     navArgument("cat") { type = NavType.LongType; defaultValue = -1L },
                     navArgument("ym") { type = NavType.StringType; defaultValue = "" },
                     navArgument("cal") { type = NavType.BoolType; defaultValue = false },
+                    navArgument("card") { type = NavType.LongType; defaultValue = -1L },
                 ),
             ) {
                 HistoryScreen(
@@ -252,9 +287,12 @@ private fun AppRoot(openTarget: String?, onOpened: () -> Unit) {
                 EntryScreen(
                     onClose = { nav.popBackStack() },
                     onEditCategories = { nav.navigate(Routes.CATEGORIES) },
+                    onEditCards = { nav.navigate(Routes.CARDS) },
                 )
             }
             composable(Routes.CATEGORIES) { CategoriesScreen(onBack = { nav.popBackStack() }) }
+            composable(Routes.CARDS) { CardsScreen(onBack = { nav.popBackStack() }) }
+            composable(Routes.PATCH) { PatchNotesScreen(onBack = { nav.popBackStack() }) }
             composable(Routes.SOURCES) { SourcesScreen(onBack = { nav.popBackStack() }) }
             composable(Routes.PARSER_TEST) { ParserTestScreen(onBack = { nav.popBackStack() }) }
         }

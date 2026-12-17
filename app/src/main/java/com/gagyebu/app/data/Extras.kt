@@ -38,7 +38,54 @@ data class SavingsGoal(
     val categoryId: Long,
 )
 
+/**
+ * 카드(결제수단). 결제 알림의 카드사·끝자리로 자동으로 생기고, 직접 추가·이름 바꾸기도 된다.
+ * 내역에 어떤 카드로 냈는지 저장해서 카드별 지출·예산을 본다.
+ */
+data class PayCard(
+    val id: Long,
+    val name: String,
+    /** 카드 끝자리 4개 (알림과 맞출 때 씀). 모르면 null */
+    val last4: String? = null,
+    /** 알림에 찍히는 카드사 이름 (예: 신한체크) */
+    val issuer: String? = null,
+    /** 한 달 예산. 0이면 정하지 않음 */
+    val budget: Long = 0,
+    val archived: Boolean = false,
+)
+
 object ExtrasJson {
+    fun cardsToJson(list: List<PayCard>): String = JSONArray().apply {
+        list.forEach { c ->
+            put(JSONObject().apply {
+                put("id", c.id)
+                put("name", c.name)
+                put("last4", c.last4 ?: "")
+                put("issuer", c.issuer ?: "")
+                put("budget", c.budget)
+                put("archived", c.archived)
+            })
+        }
+    }.toString()
+
+    fun cardsFromJson(json: String?): List<PayCard> {
+        if (json.isNullOrBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(json)
+            (0 until arr.length()).map { i ->
+                val o = arr.getJSONObject(i)
+                PayCard(
+                    id = o.getLong("id"),
+                    name = o.getString("name"),
+                    last4 = o.optString("last4", "").ifBlank { null },
+                    issuer = o.optString("issuer", "").ifBlank { null },
+                    budget = o.optLong("budget", 0L),
+                    archived = o.optBoolean("archived", false),
+                )
+            }
+        }.getOrDefault(emptyList())
+    }
+
     fun fixedToJson(list: List<FixedItem>): String = JSONArray().apply {
         list.forEach { f ->
             put(JSONObject().apply {

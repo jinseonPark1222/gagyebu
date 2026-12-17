@@ -73,6 +73,9 @@ data class Bar(val label: String, val amount: Long, val current: Boolean)
 /** 카테고리 예산 한 줄 */
 data class CatBudgetRow(val catId: Long, val name: String, val emoji: String, val spent: Long, val budget: Long)
 
+/** 카드별 지출 한 줄 (cardId null = 카드 안 고름) */
+data class CardSpendRow(val cardId: Long?, val name: String, val spent: Long, val budget: Long)
+
 data class StatsState(
     val month: YearMonth = YearMonth.now(),
     val startDay: Int = 1,
@@ -88,6 +91,7 @@ data class StatsState(
     val monthIncome: Long = 0,
     val monthExpense: Long = 0,
     val catBudgets: List<CatBudgetRow> = emptyList(),
+    val cardRows: List<CardSpendRow> = emptyList(),
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -97,7 +101,9 @@ class StatsViewModel(app: Application) : AndroidViewModel(app) {
     private val kind = MutableStateFlow(Kind.EXPENSE)
 
     val state: StateFlow<StatsState> = combine(month, kind, repo.prefs.monthStartDay) { ym, k, sd -> Triple(ym, k, sd) }.flatMapLatest { (ym, k, sd) ->
-        combine(repo.itemsBetween(ym.minusMonths(5), ym, sd), repo.categories, repo.prefs.budget, repo.prefs.catBudgets) { items, cats, budget, catBudgets ->
+        combine(
+            repo.itemsBetween(ym.minusMonths(5), ym, sd), repo.categories, repo.prefs.budget, repo.prefs.catBudgets, repo.prefs.cards,
+        ) { items, cats, budget, catBudgets, cards ->
             val lookup = CategoryLookup(cats)
             val saving = repo.savingIds(cats)
             val start = repo.periodStartMillis(ym, sd)
@@ -137,6 +143,17 @@ class StatsViewModel(app: Application) : AndroidViewModel(app) {
                 val c = lookup[id]?.takeIf { !it.archived } ?: return@mapNotNull null
                 CatBudgetRow(id, c.name, c.emoji, spentByTop[id] ?: 0L, b)
             }.sortedByDescending { it.spent.toDouble() / it.budget }
+            // 카드별 지출 (저축 빼고). 카드를 하나도 안 썼으면 비워 둔다
+            val byCard = monthAll.filter { it.kind == Kind.EXPENSE && it.categoryId !in saving }
+                .groupBy { it.cardId }
+                .mapValues { (_, list) -> list.sumOf { it.amount } }
+            val cardById = cards.associateBy { it.id }
+            val cardRows = if (byCard.keys.all { it == null }) emptyList() else {
+                byCard.filterValues { it > 0 }.map { (id, sum) ->
+                    val c = id?.let { cardById[it] }
+                    CardSpendRow(id, c?.name ?: if (id == null) "카드 안 고름" else "지운 카드", sum, c?.budget ?: 0L)
+                }.sortedWith(compareBy<CardSpendRow> { it.cardId == null }.thenByDescending { it.spent })
+            }
             StatsState(
                 month = ym,
                 startDay = sd,
@@ -150,6 +167,7 @@ class StatsViewModel(app: Application) : AndroidViewModel(app) {
                 monthIncome = monthAll.filter { it.kind == Kind.INCOME }.sumOf { it.amount },
                 monthExpense = monthAll.filter { it.kind == Kind.EXPENSE && it.categoryId !in saving }.sumOf { it.amount },
                 catBudgets = catRows,
+                cardRows = cardRows,
             )
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), StatsState())
@@ -163,7 +181,11 @@ class StatsViewModel(app: Application) : AndroidViewModel(app) {
 }
 
 @Composable
-fun StatsScreen(onOpenHistory: (catId: Long?, period: YearMonth) -> Unit = { _, _ -> }, vm: StatsViewModel = viewModel()) {
+fun StatsScreen(
+    onOpenHistory: (catId: Long?, period: YearMonth) -> Unit = { _, _ -> },
+    onOpenCard: (cardId: Long, period: YearMonth) -> Unit = { _, _ -> },
+    vm: StatsViewModel = viewModel(),
+) {
     val s by vm.state.collectAsStateWithLifecycle()
     val style by vm.chartStyle.collectAsStateWithLifecycle()
     val isIncome = s.kind == Kind.INCOME
@@ -220,6 +242,10 @@ fun StatsScreen(onOpenHistory: (catId: Long?, period: YearMonth) -> Unit = { _, 
         if (!isIncome && s.catBudgets.isNotEmpty()) {
             Spacer(Modifier.height(12.dp))
             CategoryBudgetCard(s.catBudgets) { onOpenHistory(it, s.month) }
+        }
+        if (!isIncome && s.cardRows.isNotEmpty()) {
+            Spacer(Modifier.height(12.dp))
+            CardSpendCard(s.cardRows, s.monthExpense) { onOpenCard(it, s.month) }
         }
 
         Spacer(Modifier.height(12.dp))
@@ -287,6 +313,70 @@ private fun CategoryBudgetCard(rows: List<CatBudgetRow>, onOpen: (Long) -> Unit)
             }
         }
         Text("예산은 더보기 → 카테고리 편집에서 바꿔요", fontSize = 12.sp, color = Palette.Muted)
+    }
+}
+
+/** 카드별 지출: 어떤 카드를 많이 쓰는지. 예산이 있으면 예산 막대, 없으면 전체 지출 중 비율 */
+@Composable
+private fun CardSpendCard(rows: List<CardSpendRow>, total: Long, onOpen: (Long) -> Unit) {
+    WhiteCard(Modifier.padding(horizontal = 16.dp), padding = 16.dp) {
+        Text("카드별 지출", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(6.dp))
+        rows.forEach { r ->
+            val hasBudget = r.budget > 0
+            val over = hasBudget && r.spent > r.budget
+            val base = if (hasBudget) r.budget else total
+            val percent = if (base > 0) (r.spent * 100 / base).toInt() else 0
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable(enabled = r.cardId != null) { r.cardId?.let(onOpen) }
+                    .padding(vertical = 8.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(if (r.cardId == null) "▫️" else "💳", fontSize = 15.sp)
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        r.name,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = if (r.cardId == null) Palette.Muted else Palette.Ink,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(won(r.spent), fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = if (over) Palette.Orange else Palette.Ink)
+                    if (hasBudget) Text(" / ${won(r.budget)}", fontSize = 12.sp, color = Palette.Muted)
+                }
+                Spacer(Modifier.height(6.dp))
+                Box(Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(50)).background(Palette.Track)) {
+                    Box(
+                        Modifier
+                            .fillMaxWidth(percent.coerceIn(0, 100) / 100f)
+                            .fillMaxHeight()
+                            .clip(RoundedCornerShape(50))
+                            .background(
+                                when {
+                                    over -> Palette.Orange
+                                    r.cardId == null -> Palette.ChartOther
+                                    hasBudget -> Palette.Teal
+                                    else -> Palette.Blue
+                                }
+                            )
+                    )
+                }
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    when {
+                        over -> "예산보다 ${won(r.spent - r.budget)} 넘었어요"
+                        hasBudget -> "예산의 $percent% · ${won(r.budget - r.spent)} 남음"
+                        else -> "전체 지출의 $percent%"
+                    },
+                    fontSize = 12.sp,
+                    color = if (over) Palette.Orange else Palette.Muted,
+                )
+            }
+        }
+        Text("카드 이름·예산은 더보기 → 카드에서 바꿔요", fontSize = 12.sp, color = Palette.Muted)
     }
 }
 

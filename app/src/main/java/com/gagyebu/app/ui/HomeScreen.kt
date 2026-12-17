@@ -140,14 +140,23 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
         val swap: Boolean,
     )
 
-    private data class Data(val ym: YearMonth, val sd: Int, val items: List<LedgerItem>, val cats: List<Category>, val pending: Int)
+    private data class Data(
+        val ym: YearMonth,
+        val sd: Int,
+        val items: List<LedgerItem>,
+        val cats: List<Category>,
+        val pending: Int,
+        val cards: Map<Long, String>,
+    )
 
     private val settings = combine(
         repo.prefs.budget, repo.prefs.fixedItems, repo.prefs.dayTintOn, repo.prefs.dayTintColor, repo.prefs.homeSwap,
     ) { b, f, on, c, sw -> Settings(b, f, on, c, sw) }
 
     private val data = combine(period, repo.prefs.monthStartDay) { ym, sd -> ym to sd }.flatMapLatest { (ym, sd) ->
-        combine(repo.monthItems(ym, sd), repo.categories, repo.pendingCount) { items, cats, pend -> Data(ym, sd, items, cats, pend) }
+        combine(repo.monthItems(ym, sd), repo.categories, repo.pendingCount, repo.prefs.cards) { items, cats, pend, cards ->
+            Data(ym, sd, items, cats, pend, cards.associate { it.id to it.name })
+        }
     }
 
     val state: StateFlow<HomeState> = combine(data, settings, selected) { d, st, sel -> build(d, st, sel) }
@@ -209,7 +218,7 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
             pendingCount = d.pending,
             cells = cells,
             selected = day,
-            dayRows = dayItems.map { it.toRow(lookup, hhmm) },
+            dayRows = dayItems.map { it.toRow(lookup, hhmm, d.cards) },
             dayExpense = spendOf(dayItems),
             dayIncome = incomeOf(dayItems),
             dayPlanned = day?.let { plans[it] }.orEmpty().map { f ->

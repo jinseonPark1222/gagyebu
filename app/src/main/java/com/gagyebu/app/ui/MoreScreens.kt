@@ -98,6 +98,8 @@ fun MoreScreen(
     onParserTest: () -> Unit,
     onFixed: () -> Unit,
     onSavings: () -> Unit,
+    onCards: () -> Unit,
+    onPatchNotes: () -> Unit,
 ) {
     val context = LocalContext.current
     val repo = context.repo
@@ -171,6 +173,7 @@ fun MoreScreen(
             MenuRow("고정 지출·수입", if (fixedItems.isEmpty()) "월세·구독료" else "${fixedItems.count { it.active }}개", onClick = onFixed)
             MenuRow("저축", if (goals.isEmpty()) "시작일부터 모은 돈" else "목표 ${goals.size}개", onClick = onSavings)
             MenuRow("카테고리 편집", "이모지·소분류·예산", onClick = onCategories)
+            MenuRow("카드", "카드별 지출·예산", onClick = onCards)
         }
         Spacer(Modifier.height(12.dp))
         DisplaySettingsCard(budget)
@@ -270,6 +273,10 @@ fun MoreScreen(
             MenuRow("백업 파일 만들기", "폰 바꿀 때") { backupLauncher.launch("가계부_백업_$stamp.json") }
             MenuRow("백업에서 되돌리기", "파일 고르기") { restoreLauncher.launch(arrayOf("application/json", "application/octet-stream", "text/plain")) }
             MenuRow("엑셀로 내보내기", "CSV 파일") { csvLauncher.launch("가계부_$stamp.csv") }
+        }
+        Spacer(Modifier.height(12.dp))
+        WhiteCard(Modifier.padding(horizontal = 16.dp), padding = 4.dp) {
+            MenuRow("업데이트 내역", "버전 ${BuildConfig.VERSION_NAME}", onClick = onPatchNotes)
         }
         Spacer(Modifier.height(12.dp))
         Text(

@@ -171,6 +171,62 @@ class Prefs(context: Context) {
 
     private val _catBudgets = MutableStateFlow(catBudgetsFromJson(sp.getString("cat_budgets", null)))
     val catBudgets: StateFlow<Map<Long, Long>> = _catBudgets
+    // ---------- 카드 ----------
+
+    /** 카드 추가·고치기 (id 0이면 새로) */
+    fun saveCard(card: PayCard): Long {
+        val list = prefs.cards.value
+        return if (card.id == 0L) {
+            val id = (list.maxOfOrNull { it.id } ?: 0L) + 1
+            prefs.setCards(list + card.copy(id = id))
+            id
+        } else {
+            val old = list.firstOrNull { it.id == card.id }
+            prefs.setCards(list.map { if (it.id == card.id) card else it })
+            if (old?.budget != card.budget) {
+                prefs.setCardAlertLevelSent(currentPeriod(), card.id, 0)
+                requestBudgetCheck()
+            }
+            card.id
+        }
+    }
+
+    /** 카드 지우기: 목록에서만 숨긴다 (지난 내역의 카드 이름은 남음) */
+    fun archiveCard(id: Long) = prefs.setCards(prefs.cards.value.map { if (it.id == id) it.copy(archived = true, budget = 0) else it })
+
+    private val cardLock = Mutex()
+
+    /**
+     * 결제 알림의 카드사·끝자리로 카드를 찾는다. 처음 보는 카드면 '신한체크 1234'처럼 만들어 둔다.
+     * 카드 정보가 없는 알림(카카오뱅크 이체 등)은 null.
+     */
+    suspend fun cardFor(issuer: String?, last4: String?): Long? = cardLock.withLock {
+        val iss = issuer?.trim()?.ifBlank { null }
+        val l4 = last4?.trim()?.ifBlank { null }
+        if (iss == null && l4 == null) return@withLock null
+        // 지운 카드도 찾는다: 지운 카드의 알림이면 카드를 비워 두고 다시 만들지 않는다
+        val all = prefs.cards.value.sortedBy { it.archived }
+        val found = if (l4 != null) {
+            all.firstOrNull { it.last4 == l4 }
+        } else {
+            all.firstOrNull { it.last4 == null && it.issuer == iss }
+        }
+        if (found != null) return@withLock if (found.archived) null else found.id
+        saveCard(PayCard(id = 0, name = listOfNotNull(iss ?: "카드", l4).joinToString(" "), last4 = l4, issuer = iss))
+    }
+
+    suspend fun cardFor(p: PendingPayment): Long? =
+        if (p.txType == TxType.INCOME.name || p.sourcePackage == FIXED_SOURCE) null else cardFor(p.issuer, p.cardLast4)
+
+    /** 기간 동안 카드별로 쓴 돈 (저축 빼고) */
+    suspend fun periodSpentByCard(ym: YearMonth): Map<Long, Long> {
+        val saving = savingIds(db.categories().all())
+        return db.ledger().rangeList(periodStartMillis(ym), periodEndMillis(ym))
+            .filter { it.kind == Kind.EXPENSE && it.cardId != null && it.categoryId !in saving }
+            .groupBy { it.cardId!! }
+            .mapValues { (_, v) -> v.sumOf { it.amount } }
+    }
+
     fun setCatBudget(categoryId: Long, amount: Long) {
         val next = if (amount > 0) _catBudgets.value + (categoryId to amount) else _catBudgets.value - categoryId
         sp.edit { putString("cat_budgets", catBudgetsToJson(next)) }
@@ -183,8 +239,9 @@ class Prefs(context: Context) {
     fun catAlertLevelSent(ym: YearMonth, categoryId: Long): Int = sp.getInt("alert_sent_${ym}_c$categoryId", 0)
     fun setCatAlertLevelSent(ym: YearMonth, categoryId: Long, level: Int) =
         sp.edit { putInt("alert_sent_${ym}_c$categoryId", level) }
+    /** 카테고리·카드 예산 알림 기록 지우기 */
     fun clearCatAlerts(ym: YearMonth) = sp.edit {
-        sp.all.keys.filter { it.startsWith("alert_sent_${ym}_c") }.forEach { remove(it) }
+        sp.all.keys.filter { it.startsWith("alert_sent_${ym}_") }.forEach { remove(it) }
     }
 
     private fun catBudgetsToJson(map: Map<Long, Long>): String =
@@ -198,6 +255,23 @@ class Prefs(context: Context) {
                 .filter { it.second > 0 }.toMap()
         }.getOrDefault(emptyMap())
     }
+
+    /** 마지막으로 '바뀐 점'을 보여준 버전 */
+    var seenVersion: String?
+        get() = sp.getString("seen_version", null)
+        set(v) = sp.edit { putString("seen_version", v) }
+
+    // ----- 카드 (0.5.1) -----
+
+    private val _cards = MutableStateFlow(ExtrasJson.cardsFromJson(sp.getString("pay_cards", null)))
+    val cards: StateFlow<List<PayCard>> = _cards
+    fun setCards(list: List<PayCard>) {
+        sp.edit { putString("pay_cards", ExtrasJson.cardsToJson(list)) }
+        _cards.value = list
+    }
+    fun cardAlertLevelSent(ym: YearMonth, cardId: Long): Int = sp.getInt("alert_sent_${ym}_k$cardId", 0)
+    fun setCardAlertLevelSent(ym: YearMonth, cardId: Long, level: Int) =
+        sp.edit { putInt("alert_sent_${ym}_k$cardId", level) }
 
     // ----- 백업 -----
 
@@ -217,6 +291,7 @@ class Prefs(context: Context) {
         put("dayTintOn", dayTintOn.value)
         put("dayTintColor", dayTintColor.value)
         put("catBudgets", catBudgetsToJson(catBudgets.value))
+        put("cards", ExtrasJson.cardsToJson(cards.value))
     }
 
     fun restore(o: JSONObject) {
@@ -238,6 +313,7 @@ class Prefs(context: Context) {
         if (o.has("homeSwap")) setHomeSwap(o.optBoolean("homeSwap", false))
         if (o.has("dayTintOn")) setDayTint(o.optBoolean("dayTintOn", false), o.optString("dayTintColor", "orange"))
         if (o.has("catBudgets")) setCatBudgets(catBudgetsFromJson(o.optString("catBudgets", "")))
+        if (o.has("cards")) setCards(ExtrasJson.cardsFromJson(o.optString("cards", "")))
     }
 }
 
@@ -585,7 +661,7 @@ class Repository(private val db: AppDatabase, val prefs: Prefs) {
                 put(JSONObject().apply {
                     put("id", i.id); put("kind", i.kind); put("amount", i.amount); put("categoryId", i.categoryId ?: -1L)
                     put("merchant", i.merchant); put("memo", i.memo); put("occurredAt", i.occurredAt)
-                    put("pendingId", i.pendingId ?: -1L); put("createdAt", i.createdAt)
+                    put("pendingId", i.pendingId ?: -1L); put("createdAt", i.createdAt); put("cardId", i.cardId ?: -1L)
                 })
             }
         })
@@ -629,6 +705,7 @@ class Repository(private val db: AppDatabase, val prefs: Prefs) {
                 id = i.getLong("id"), kind = i.getString("kind"), amount = i.getLong("amount"), categoryId = i.optId("categoryId"),
                 merchant = i.optString("merchant"), memo = i.optString("memo"), occurredAt = i.getLong("occurredAt"),
                 pendingId = i.optId("pendingId"), createdAt = i.optLong("createdAt", System.currentTimeMillis()),
+                cardId = i.optId("cardId"),
             )
         }
         val pend = arr("pending").map { p ->
@@ -664,7 +741,8 @@ class Repository(private val db: AppDatabase, val prefs: Prefs) {
         val fmtTime = java.time.format.DateTimeFormatter.ofPattern("HH:mm")
         fun esc(v: String) = if (v.any { it == ',' || it == '"' || it == '\n' }) "\"" + v.replace("\"", "\"\"") + "\"" else v
         val sb = StringBuilder("\uFEFF")
-        sb.append("날짜,시간,구분,대분류,소분류,사용처,금액,메모\n")
+        val cards = prefs.cards.value.associateBy { it.id }
+        sb.append("날짜,시간,구분,대분류,소분류,사용처,금액,메모,카드\n")
         db.ledger().all().sortedBy { it.occurredAt }.forEach { i ->
             val t = Time.toLocal(i.occurredAt)
             val c = i.categoryId?.let { cats[it] }
@@ -674,6 +752,7 @@ class Repository(private val db: AppDatabase, val prefs: Prefs) {
             sb.append(listOf(
                 t.format(fmtDate), t.format(fmtTime), if (i.kind == Kind.INCOME) "수입" else "지출",
                 top?.name ?: "미분류", sub?.name ?: "", i.merchant, i.amount.toString(), i.memo,
+                i.cardId?.let { cards[it]?.name } ?: "",
             ).joinToString(",") { esc(it) }).append("\n")
         }
         return sb.toString()
@@ -738,6 +817,7 @@ class Repository(private val db: AppDatabase, val prefs: Prefs) {
         val isCancel = p.txType == TxType.CANCEL.name
         val kind = if (p.txType == TxType.INCOME.name) Kind.INCOME else Kind.EXPENSE
         val before = if (categoryId != null) rulesBefore(p.merchant) else emptyList()
+        val cardId = runCatching { cardFor(p) }.getOrNull()
         val ledgerId = db.ledger().insert(
             LedgerItem(
                 kind = kind,
@@ -747,6 +827,7 @@ class Repository(private val db: AppDatabase, val prefs: Prefs) {
                 memo = if (isCancel) "승인 취소" else "",
                 occurredAt = p.occurredAt,
                 pendingId = p.id,
+                cardId = cardId,
             )
         )
         db.pending().update(p.copy(status = PendingStatus.SAVED))

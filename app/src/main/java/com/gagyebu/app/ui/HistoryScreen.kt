@@ -73,6 +73,8 @@ data class HistoryState(
     val allTime: Boolean = false,
     val query: String = "",
     val catFilter: Long? = null,
+    /** 카드로 거르는 중이면 그 카드 이름 (통계 '카드별 지출'에서 들어옴) */
+    val cardFilterName: String? = null,
     val groups: List<DayGroup> = emptyList(),
     val totalExpense: Long = 0,
     val totalIncome: Long = 0,
@@ -91,17 +93,27 @@ class HistoryViewModel(app: Application, handle: SavedStateHandle) : AndroidView
     private val allTime = MutableStateFlow(false)
     private val query = MutableStateFlow("")
     private val catFilter = MutableStateFlow(handle.get<Long>("cat")?.takeIf { it != -1L })
+    private val cardFilter = MutableStateFlow(handle.get<Long>("card")?.takeIf { it > 0L })
 
-    private data class Base(val ym: YearMonth, val sd: Int, val all: Boolean, val items: List<LedgerItem>, val cats: List<Category>)
+    private data class Base(
+        val ym: YearMonth,
+        val sd: Int,
+        val all: Boolean,
+        val items: List<LedgerItem>,
+        val cats: List<Category>,
+        val cards: Map<Long, String>,
+    )
 
     private val base = combine(period, repo.prefs.monthStartDay, allTime) { ym, sd, all -> Triple(ym, sd, all) }
         .flatMapLatest { (ym, sd, all) ->
             val items = if (all) repo.allItems() else repo.monthItems(ym, sd)
-            combine(items, repo.categories) { list, cats -> Base(ym, sd, all, list, cats) }
+            combine(items, repo.categories, repo.prefs.cards) { list, cats, cards ->
+                Base(ym, sd, all, list, cats, cards.associate { it.id to it.name })
+            }
         }
 
     val state: StateFlow<HistoryState> =
-        combine(base, query, catFilter) { b, q, cf ->
+        combine(base, query, catFilter, cardFilter) { b, q, cf, card ->
             val lookup = CategoryLookup(b.cats)
             val saving = repo.savingIds(b.cats)
             val hhmm = DateTimeFormatter.ofPattern("HH:mm")
@@ -113,7 +125,8 @@ class HistoryViewModel(app: Application, handle: SavedStateHandle) : AndroidView
                     else -> item.categoryId == cf || lookup.top(item.categoryId)?.id == cf
                 }
                 val qOk = qq.isBlank() || item.merchant.contains(qq, ignoreCase = true) || item.memo.contains(qq, ignoreCase = true)
-                catOk && qOk
+                val cardOk = card == null || item.cardId == card
+                catOk && qOk && cardOk
             }
             fun spendOf(list: List<LedgerItem>) =
                 list.filter { it.kind == Kind.EXPENSE && it.categoryId !in saving }.sumOf { it.amount }
@@ -123,7 +136,7 @@ class HistoryViewModel(app: Application, handle: SavedStateHandle) : AndroidView
             val groups = byDate.toSortedMap(reverseOrder()).map { (date, list) ->
                 DayGroup(
                     date = date,
-                    rows = list.sortedByDescending { it.occurredAt }.map { item -> item.toRow(lookup, hhmm) },
+                    rows = list.sortedByDescending { it.occurredAt }.map { item -> item.toRow(lookup, hhmm, b.cards) },
                     expense = spendOf(list),
                     income = incomeOf(list),
                 )
@@ -136,6 +149,7 @@ class HistoryViewModel(app: Application, handle: SavedStateHandle) : AndroidView
                 allTime = b.all,
                 query = q,
                 catFilter = cf,
+                cardFilterName = card?.let { b.cards[it] ?: "카드" },
                 groups = groups,
                 totalExpense = spendOf(filtered),
                 totalIncome = incomeOf(filtered),
@@ -147,6 +161,7 @@ class HistoryViewModel(app: Application, handle: SavedStateHandle) : AndroidView
 
     fun setQuery(q: String) { query.value = q }
     fun setCat(id: Long?) { catFilter.value = id }
+    fun clearCard() { cardFilter.value = null }
     fun setAllTime(on: Boolean) { allTime.value = on }
     fun setPeriod(ym: YearMonth) { period.value = ym }
     fun prev() = period.update { it.minusMonths(1) }
@@ -154,14 +169,23 @@ class HistoryViewModel(app: Application, handle: SavedStateHandle) : AndroidView
 }
 
 /** 내역 한 건을 목록 한 줄로 */
-fun LedgerItem.toRow(lookup: CategoryLookup, hhmm: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")): ItemRow {
+fun LedgerItem.toRow(
+    lookup: CategoryLookup,
+    hhmm: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm"),
+    cards: Map<Long, String> = emptyMap(),
+): ItemRow {
     val at = Time.toLocal(occurredAt)
     val isIncome = kind == Kind.INCOME
     return ItemRow(
         id = id,
         emoji = lookup.emoji(categoryId),
         title = merchant.ifBlank { lookup.label(categoryId) },
-        subtitle = lookup.label(categoryId) + " · " + at.format(hhmm) + if (memo.isNotBlank()) " · $memo" else "",
+        subtitle = listOfNotNull(
+            lookup.label(categoryId),
+            at.format(hhmm),
+            cardId?.let { cards[it] },
+            memo.takeIf { it.isNotBlank() },
+        ).joinToString(" · "),
         amountText = (if (isIncome || amount < 0) "+" else "−") + won(kotlin.math.abs(amount)),
         isIncome = isIncome || amount < 0,
         date = at.toLocalDate(),
@@ -256,7 +280,21 @@ fun HistoryList(
             }
         }
         item(key = "sum") {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp)) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                s.cardFilterName?.let { name ->
+                    Text(
+                        "💳 $name ✕",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Palette.TealDark,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(Palette.TealSoft)
+                            .clickable { vm.clearCard() }
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                }
                 Text("${s.count}건", fontSize = 13.sp, color = Palette.Muted, modifier = Modifier.weight(1f))
                 Text("지출 ${won(s.totalExpense)}", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                 if (s.totalIncome > 0) {

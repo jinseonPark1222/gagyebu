@@ -64,6 +64,7 @@ import com.gagyebu.app.core.TxType
 import com.gagyebu.app.data.Category
 import com.gagyebu.app.data.Kind
 import com.gagyebu.app.data.LedgerItem
+import com.gagyebu.app.data.PayCard
 import com.gagyebu.app.data.Time
 import com.gagyebu.app.repo
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -99,6 +100,8 @@ data class EntryState(
     val error: String? = null,
     /** 대기함의 결제를 고쳐서 저장하는 중이면 그 결제 id */
     val fromPendingId: Long? = null,
+    /** 낸 카드 (지출만) */
+    val cardId: Long? = null,
 )
 
 class EntryViewModel(app: Application, handle: SavedStateHandle) : AndroidViewModel(app) {
@@ -119,6 +122,8 @@ class EntryViewModel(app: Application, handle: SavedStateHandle) : AndroidViewMo
     val categories: StateFlow<List<Category>> =
         repo.categories.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
+    val cards: StateFlow<List<PayCard>> = repo.prefs.cards
+
     init {
         if (pendingArg > 0) viewModelScope.launch {
             val p = repo.getPending(pendingArg)
@@ -128,7 +133,9 @@ class EntryViewModel(app: Application, handle: SavedStateHandle) : AndroidViewMo
             }
             val cat = p.suggestedCategoryId?.let { repo.getCategory(it) }
             val t = Time.toLocal(p.occurredAt)
+            val card = runCatching { repo.cardFor(p) }.getOrNull()
             _state.value = EntryState(
+                cardId = card,
                 loaded = true,
                 kind = if (p.txType == TxType.INCOME.name) Kind.INCOME else Kind.EXPENSE,
                 negative = p.txType == TxType.CANCEL.name,
@@ -164,6 +171,7 @@ class EntryViewModel(app: Application, handle: SavedStateHandle) : AndroidViewMo
                 date = t.toLocalDate(),
                 time = t.toLocalTime(),
                 createdAt = item.createdAt,
+                cardId = item.cardId,
             )
         }
     }
@@ -172,6 +180,7 @@ class EntryViewModel(app: Application, handle: SavedStateHandle) : AndroidViewMo
     fun setKind(kind: String) = _state.update { if (it.kind == kind) it else it.copy(kind = kind, parentId = null, subId = null) }
     fun pickParent(id: Long) = _state.update { it.copy(parentId = id, subId = null) }
     fun pickSub(id: Long) = _state.update { it.copy(subId = if (it.subId == id) null else id) }
+    fun pickCard(id: Long?) = _state.update { it.copy(cardId = id) }
     fun setMerchant(v: String) = _state.update { it.copy(merchant = v) }
     fun setMemo(v: String) = _state.update { it.copy(memo = v) }
     fun setDate(d: LocalDate) = _state.update { it.copy(date = d) }
@@ -196,6 +205,7 @@ class EntryViewModel(app: Application, handle: SavedStateHandle) : AndroidViewMo
                 occurredAt = Time.toMillis(LocalDateTime.of(st.date, st.time)),
                 pendingId = st.pendingId,
                 createdAt = st.createdAt ?: System.currentTimeMillis(),
+                cardId = if (st.kind == Kind.EXPENSE) st.cardId else null,
             )
             val fromPending = st.fromPendingId
             if (fromPending != null) {
@@ -229,9 +239,17 @@ private fun prettyExpr(expr: String): String =
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
-fun EntryScreen(onClose: () -> Unit, onEditCategories: () -> Unit, vm: EntryViewModel = viewModel()) {
+fun EntryScreen(
+    onClose: () -> Unit,
+    onEditCategories: () -> Unit,
+    onEditCards: () -> Unit,
+    vm: EntryViewModel = viewModel(),
+) {
     val st by vm.state.collectAsStateWithLifecycle()
     val cats by vm.categories.collectAsStateWithLifecycle()
+    val allCards by vm.cards.collectAsStateWithLifecycle()
+    // 지운 카드는 고르는 목록에서 빼되, 이 내역에 이미 붙은 카드는 보여준다
+    val cards = allCards.filter { !it.archived || it.id == st.cardId }
     var showDate by remember { mutableStateOf(false) }
     var showTime by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
@@ -321,6 +339,32 @@ fun EntryScreen(onClose: () -> Unit, onEditCategories: () -> Unit, vm: EntryView
                     )
                 }
                 st.error?.let { Text(it, fontSize = 13.sp, color = Palette.Orange) }
+            }
+
+            // 카드 먼저 고르고 카테고리 고르기 (지출만)
+            if (!isIncome) {
+                Text("카드", fontSize = 12.sp, color = Palette.Muted, modifier = Modifier.padding(horizontal = 20.dp))
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp),
+                ) {
+                    item { PickChip("선택 안 함", selected = st.cardId == null, onClick = { vm.pickCard(null) }) }
+                    items(cards, key = { "card${it.id}" }) { c ->
+                        PickChip("💳 ${c.name}", selected = st.cardId == c.id, onClick = { vm.pickCard(c.id) })
+                    }
+                    item {
+                        Box(
+                            Modifier
+                                .height(40.dp)
+                                .clip(RoundedCornerShape(50))
+                                .border(1.dp, Palette.ChartOther, RoundedCornerShape(50))
+                                .clickable(onClick = onEditCards)
+                                .padding(horizontal = 14.dp),
+                            contentAlignment = Alignment.Center,
+                        ) { Text("+ 카드", fontSize = 14.sp, color = Palette.Sub) }
+                    }
+                }
+                Text("카테고리", fontSize = 12.sp, color = Palette.Muted, modifier = Modifier.padding(horizontal = 20.dp))
             }
 
             LazyRow(

@@ -39,6 +39,8 @@ data class LedgerItem(
     val occurredAt: Long,
     val pendingId: Long? = null,
     val createdAt: Long = System.currentTimeMillis(),
+    /** 낸 카드 (PayCard.id). 모르면 null. 0.5.1에 추가 (DB 버전 2) */
+    val cardId: Long? = null,
 )
 
 /** 알림에서 읽어 대기함에 들어온 결제. 저장하거나 버려도 기록은 남겨 중복 판정에 쓴다. */

@@ -34,6 +34,7 @@ class BudgetAlerter(private val context: Context, private val repo: Repository) 
             val prefs = repo.prefs
             if (!prefs.alertEnabled.value) return@withLock
             runCatching { checkCategories() }
+            runCatching { checkCards() }
             val budget = prefs.budget.value
             if (budget <= 0) return@withLock
 
@@ -68,6 +69,25 @@ class BudgetAlerter(private val context: Context, private val repo: Repository) 
             val text = "이번 달 $name ${won(spent)} / 예산 ${won(budget)}"
             post(CAT_NOTIFICATION_BASE + (catId % 10_000).toInt(), title, text)
             prefs.setCatAlertLevelSent(ym, catId, level)
+        }
+    }
+
+    /** 카드 예산: 기준에 닿으면 한 번, 넘으면 한 번 (카드마다) */
+    private suspend fun checkCards() {
+        val prefs = repo.prefs
+        val cards = prefs.cards.value.filter { !it.archived && it.budget > 0 }
+        if (cards.isEmpty()) return
+        val ym = repo.currentPeriod()
+        val spentByCard = repo.periodSpentByCard(ym)
+        for (card in cards) {
+            val spent = spentByCard[card.id] ?: 0L
+            val level = BudgetMath.alertLevel(spent, card.budget, prefs.alertThreshold.value)
+            if (level <= prefs.cardAlertLevelSent(ym, card.id)) continue
+            if (!canNotify(context)) return
+            val percent = BudgetMath.usedPercent(spent, card.budget)
+            val title = if (level >= 2) "${card.name} 예산을 넘었어요" else "${card.name} 예산의 $percent%를 썼어요"
+            post(CARD_NOTIFICATION_BASE + (card.id % 10_000).toInt(), title, "이번 달 ${card.name} ${won(spent)} / 예산 ${won(card.budget)}")
+            prefs.setCardAlertLevelSent(ym, card.id, level)
         }
     }
 
@@ -116,6 +136,7 @@ class BudgetAlerter(private val context: Context, private val repo: Repository) 
         private const val CHANNEL_ID = "budget_alerts"
         private const val NOTIFICATION_ID = 1001
         private const val CAT_NOTIFICATION_BASE = 20_000
+        private const val CARD_NOTIFICATION_BASE = 40_000
 
         /** 이 앱이 폰 알림을 띄울 수 있는지 (안드로이드 13부터는 권한이 필요하다). */
         fun canNotify(context: Context): Boolean {
