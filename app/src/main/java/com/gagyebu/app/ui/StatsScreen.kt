@@ -70,6 +70,9 @@ data class Slice(
 )
 data class Bar(val label: String, val amount: Long, val current: Boolean)
 
+/** 카테고리 예산 한 줄 */
+data class CatBudgetRow(val catId: Long, val name: String, val emoji: String, val spent: Long, val budget: Long)
+
 data class StatsState(
     val month: YearMonth = YearMonth.now(),
     val startDay: Int = 1,
@@ -84,6 +87,7 @@ data class StatsState(
     /** 이 달의 수입·지출 합계 (요약 카드용) */
     val monthIncome: Long = 0,
     val monthExpense: Long = 0,
+    val catBudgets: List<CatBudgetRow> = emptyList(),
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -93,7 +97,7 @@ class StatsViewModel(app: Application) : AndroidViewModel(app) {
     private val kind = MutableStateFlow(Kind.EXPENSE)
 
     val state: StateFlow<StatsState> = combine(month, kind, repo.prefs.monthStartDay) { ym, k, sd -> Triple(ym, k, sd) }.flatMapLatest { (ym, k, sd) ->
-        combine(repo.itemsBetween(ym.minusMonths(5), ym, sd), repo.categories, repo.prefs.budget) { items, cats, budget ->
+        combine(repo.itemsBetween(ym.minusMonths(5), ym, sd), repo.categories, repo.prefs.budget, repo.prefs.catBudgets) { items, cats, budget, catBudgets ->
             val lookup = CategoryLookup(cats)
             val saving = repo.savingIds(cats)
             val start = repo.periodStartMillis(ym, sd)
@@ -126,6 +130,13 @@ class StatsViewModel(app: Application) : AndroidViewModel(app) {
                 val e = repo.periodEndMillis(m, sd)
                 Bar("${m.monthValue}월", picked.filter { it.occurredAt in s until e }.sumOf { it.amount }, back == 0)
             }
+            val spentByTop = monthAll.filter { it.kind == Kind.EXPENSE }
+                .groupBy { lookup.top(it.categoryId)?.id }
+                .mapValues { (_, list) -> list.sumOf { it.amount } }
+            val catRows = catBudgets.mapNotNull { (id, b) ->
+                val c = lookup[id]?.takeIf { !it.archived } ?: return@mapNotNull null
+                CatBudgetRow(id, c.name, c.emoji, spentByTop[id] ?: 0L, b)
+            }.sortedByDescending { it.spent.toDouble() / it.budget }
             StatsState(
                 month = ym,
                 startDay = sd,
@@ -138,6 +149,7 @@ class StatsViewModel(app: Application) : AndroidViewModel(app) {
                 budget = budget,
                 monthIncome = monthAll.filter { it.kind == Kind.INCOME }.sumOf { it.amount },
                 monthExpense = monthAll.filter { it.kind == Kind.EXPENSE && it.categoryId !in saving }.sumOf { it.amount },
+                catBudgets = catRows,
             )
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), StatsState())
@@ -205,6 +217,11 @@ fun StatsScreen(onOpenHistory: (catId: Long?, period: YearMonth) -> Unit = { _, 
             }
         }
 
+        if (!isIncome && s.catBudgets.isNotEmpty()) {
+            Spacer(Modifier.height(12.dp))
+            CategoryBudgetCard(s.catBudgets) { onOpenHistory(it, s.month) }
+        }
+
         Spacer(Modifier.height(12.dp))
         WhiteCard(Modifier.padding(horizontal = 16.dp), padding = 16.dp) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -228,6 +245,51 @@ fun StatsScreen(onOpenHistory: (catId: Long?, period: YearMonth) -> Unit = { _, 
     }
 }
 
+/** 카테고리 예산: 카테고리마다 쓴 돈 / 예산 막대. 누르면 그 카테고리 내역 */
+@Composable
+private fun CategoryBudgetCard(rows: List<CatBudgetRow>, onOpen: (Long) -> Unit) {
+    WhiteCard(Modifier.padding(horizontal = 16.dp), padding = 16.dp) {
+        Text("카테고리 예산", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(6.dp))
+        rows.forEach { r ->
+            val over = r.spent > r.budget
+            val percent = if (r.budget > 0) (r.spent * 100 / r.budget).toInt() else 0
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable { onOpen(r.catId) }
+                    .padding(vertical = 8.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(r.emoji, fontSize = 16.sp)
+                    Spacer(Modifier.width(8.dp))
+                    Text(r.name, fontSize = 14.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                    Text(won(r.spent), fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = if (over) Palette.Orange else Palette.Ink)
+                    Text(" / ${won(r.budget)}", fontSize = 12.sp, color = Palette.Muted)
+                }
+                Spacer(Modifier.height(6.dp))
+                Box(Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(50)).background(Palette.Track)) {
+                    Box(
+                        Modifier
+                            .fillMaxWidth(percent.coerceIn(0, 100) / 100f)
+                            .fillMaxHeight()
+                            .clip(RoundedCornerShape(50))
+                            .background(if (over) Palette.Orange else Palette.Teal)
+                    )
+                }
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    if (over) "${won(r.spent - r.budget)} 넘었어요" else "$percent% · ${won(r.budget - r.spent)} 남음",
+                    fontSize = 12.sp,
+                    color = if (over) Palette.Orange else Palette.Muted,
+                )
+            }
+        }
+        Text("예산은 더보기 → 카테고리 편집에서 바꿔요", fontSize = 12.sp, color = Palette.Muted)
+    }
+}
+
 /** 그래프 모양 고르기: 도넛 / 원 / 막대 */
 @Composable
 private fun ChartStyleSelector(selected: String, onPick: (String) -> Unit) {
@@ -244,7 +306,7 @@ private fun ChartStyleSelector(selected: String, onPick: (String) -> Unit) {
                 color = if (on) Palette.Ink else Palette.Sub,
                 modifier = Modifier
                     .clip(RoundedCornerShape(8.dp))
-                    .background(if (on) Color.White else Color.Transparent)
+                    .background(if (on) Palette.Card else Color.Transparent)
                     .clickable { onPick(key) }
                     .padding(horizontal = 10.dp, vertical = 6.dp),
             )
@@ -289,7 +351,7 @@ private fun PieChart(slices: List<Slice>, total: Long, donut: Boolean, centerLab
                     slices.forEach { sl ->
                         val sweep = 360f * sl.fraction
                         drawArc(
-                            color = Color.White,
+                            color = Palette.Card,
                             startAngle = start,
                             sweepAngle = sweep,
                             useCenter = true,

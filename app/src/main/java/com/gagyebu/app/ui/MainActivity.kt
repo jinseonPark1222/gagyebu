@@ -1,7 +1,10 @@
 package com.gagyebu.app.ui
 
 import android.content.Intent
+import android.content.res.Configuration
+import android.graphics.Color as AndroidColor
 import android.os.Bundle
+import androidx.activity.SystemBarStyle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -17,6 +20,15 @@ import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Snackbar
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
+import androidx.compose.runtime.remember
+import androidx.compose.ui.graphics.toArgb
+import androidx.lifecycle.lifecycleScope
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Icon
@@ -46,15 +58,20 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.gagyebu.app.GagyebuApp
 import com.gagyebu.app.notify.InboxNotifier
 import com.gagyebu.app.repo
+import com.gagyebu.app.widget.BudgetWidget
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 object Routes {
     const val HOME = "home"
     const val INBOX = "inbox"
     const val STATS = "stats"
     const val MORE = "more"
-    const val ENTRY = "entry?id={id}&pendingId={pendingId}"
+    const val ENTRY = "entry?id={id}&pendingId={pendingId}&date={date}"
     const val HISTORY = "history?cat={cat}&ym={ym}&cal={cal}"
     const val CATEGORIES = "categories"
     const val SOURCES = "sources"
@@ -62,23 +79,27 @@ object Routes {
     const val FIXED = "fixed"
     const val SAVINGS = "savings"
 
-    fun entry(id: Long = -1L) = "entry?id=$id&pendingId=-1"
-    fun entryFromPending(pendingId: Long) = "entry?id=-1&pendingId=$pendingId"
+    fun entry(id: Long = -1L) = "entry?id=$id&pendingId=-1&date="
+    fun entryOn(date: java.time.LocalDate) = "entry?id=-1&pendingId=-1&date=$date"
+    fun entryFromPending(pendingId: Long) = "entry?id=-1&pendingId=$pendingId&date="
     fun history(cat: Long? = null, ym: java.time.YearMonth? = null, calendar: Boolean = false) =
         "history?cat=${cat ?: -1L}&ym=${ym ?: ""}&cal=$calendar"
 }
 
 class MainActivity : ComponentActivity() {
-    /** 새 결제 알림을 눌러서 들어오면 대기함을 연다. */
-    private val openInbox = mutableStateOf(false)
+    /** 새 결제 알림·위젯을 눌러서 들어오면 열 화면 (대기함 / 입력) */
+    private val openTarget = mutableStateOf<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
-        if (savedInstanceState == null) openInbox.value = wantsInbox(intent)
+        // 화면 모드(시스템/밝게/어둡게): 처음 그리기 전에 정하고, 설정이 바뀌면 바로 바꾼다
+        val prefs = repo.prefs
+        applyTheme(prefs.theme.value)
+        lifecycleScope.launch { prefs.theme.collect { applyTheme(it) } }
+        if (savedInstanceState == null) openTarget.value = targetOf(intent)
         setContent {
             GagyebuTheme {
-                AppRoot(openInbox = openInbox.value, onInboxOpened = { openInbox.value = false })
+                AppRoot(openTarget = openTarget.value, onOpened = { openTarget.value = null })
             }
         }
     }
@@ -86,33 +107,82 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        if (wantsInbox(intent)) openInbox.value = true
+        targetOf(intent)?.let { openTarget.value = it }
     }
 
-    private fun wantsInbox(intent: Intent?) =
-        intent?.getStringExtra(InboxNotifier.EXTRA_OPEN) == InboxNotifier.OPEN_INBOX
+    private fun systemDark(): Boolean =
+        (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+
+    private fun applyTheme(mode: String) {
+        val dark = when (mode) {
+            "dark" -> true
+            "light" -> false
+            else -> systemDark()
+        }
+        Palette.dark = dark
+        // 위쪽 시계·배터리 글자색을 바탕에 맞춘다
+        val bars = if (dark) SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+        else SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+        enableEdgeToEdge(statusBarStyle = bars, navigationBarStyle = bars)
+        window.decorView.setBackgroundColor(Palette.Bg.toArgb())
+    }
+
+    private fun targetOf(intent: Intent?): String? =
+        intent?.getStringExtra(InboxNotifier.EXTRA_OPEN)?.takeIf {
+            it == InboxNotifier.OPEN_INBOX || it == BudgetWidget.OPEN_ENTRY
+        }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun AppRoot(openInbox: Boolean, onInboxOpened: () -> Unit) {
+private fun AppRoot(openTarget: String?, onOpened: () -> Unit) {
     val nav = rememberNavController()
     val backStack by nav.currentBackStackEntryAsState()
     val navReady = backStack != null
     // 화면 이동은 내비게이션이 준비된(첫 화면이 뜬) 다음에 한다.
-    LaunchedEffect(openInbox, navReady) {
-        if (openInbox && navReady) {
-            nav.switchTab(Routes.INBOX)
-            onInboxOpened()
+    LaunchedEffect(openTarget, navReady) {
+        if (openTarget != null && navReady) {
+            when (openTarget) {
+                InboxNotifier.OPEN_INBOX -> nav.switchTab(Routes.INBOX)
+                BudgetWidget.OPEN_ENTRY -> nav.navigate(Routes.entry())
+            }
+            onOpened()
         }
     }
     val route = backStack?.destination?.route
     val showBar = route in setOf(Routes.HOME, Routes.INBOX, Routes.STATS, Routes.MORE)
-    val pendingCount by LocalContext.current.repo.pendingCount.collectAsStateWithLifecycle(0)
+    val context = LocalContext.current
+    val pendingCount by context.repo.pendingCount.collectAsStateWithLifecycle(0)
+
+    // 되돌리기: 저장·버리기·지우기 뒤 5초 동안 화면 아래에 '되돌리기'
+    val snackbar = remember { SnackbarHostState() }
+    LaunchedEffect(Unit) {
+        context.repo.undoEvents.collectLatest { ev ->
+            snackbar.currentSnackbarData?.dismiss()
+            val result = withTimeoutOrNull(UNDO_MS) {
+                snackbar.showSnackbar(ev.message, actionLabel = "되돌리기", duration = SnackbarDuration.Indefinite)
+            }
+            if (result == SnackbarResult.ActionPerformed) {
+                (context.applicationContext as GagyebuApp).appScope.launch { runCatching { ev.undo() } }
+            }
+        }
+    }
 
     Scaffold(
         containerColor = Palette.Bg,
+        contentColor = Palette.Ink,
         bottomBar = { if (showBar) BottomBar(nav, route, pendingCount) },
+        snackbarHost = {
+            SnackbarHost(snackbar) { data ->
+                Snackbar(
+                    data,
+                    shape = RoundedCornerShape(14.dp),
+                    containerColor = Palette.Snack,
+                    contentColor = Color.White,
+                    actionColor = Color(0xFF7FE0C4),
+                )
+            }
+        },
     ) { inner ->
         NavHost(
             nav,
@@ -135,7 +205,7 @@ private fun AppRoot(openInbox: Boolean, onInboxOpened: () -> Unit) {
                     onOpenInbox = { nav.switchTab(Routes.INBOX) },
                     onOpenItem = { id -> nav.navigate(Routes.entry(id)) },
                     onOpenHistory = { nav.navigate(Routes.history()) },
-                    onOpenCalendar = { nav.navigate(Routes.history(calendar = true)) },
+                    onAddOn = { date -> nav.navigate(Routes.entryOn(date)) },
                 )
             }
             composable(Routes.INBOX) {
@@ -176,6 +246,7 @@ private fun AppRoot(openInbox: Boolean, onInboxOpened: () -> Unit) {
                 arguments = listOf(
                     navArgument("id") { type = NavType.LongType; defaultValue = -1L },
                     navArgument("pendingId") { type = NavType.LongType; defaultValue = -1L },
+                    navArgument("date") { type = NavType.StringType; defaultValue = "" },
                 ),
             ) {
                 EntryScreen(
@@ -191,6 +262,7 @@ private fun AppRoot(openInbox: Boolean, onInboxOpened: () -> Unit) {
 }
 
 private const val FADE_MS = 180
+private const val UNDO_MS = 5_000L
 private val TAB_ROUTES = setOf(Routes.HOME, Routes.INBOX, Routes.STATS, Routes.MORE)
 private fun NavBackStackEntry.isTab() = destination.route in TAB_ROUTES
 
@@ -211,7 +283,7 @@ private fun BottomBar(nav: NavHostController, route: String?, pendingCount: Int)
         unselectedIconColor = Palette.Muted,
         unselectedTextColor = Palette.Muted,
     )
-    NavigationBar(containerColor = Color.White, tonalElevation = 0.dp) {
+    NavigationBar(containerColor = Palette.Card, tonalElevation = 0.dp) {
         NavigationBarItem(
             selected = route == Routes.HOME,
             onClick = { nav.switchTab(Routes.HOME) },

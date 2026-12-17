@@ -31,6 +31,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.Typography
+import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -69,30 +70,54 @@ import java.util.Locale
 
 // ---------------- 색과 테마 ----------------
 
+/**
+ * 앱 색. 밝게/어둡게(다크 모드)에 따라 바뀐다.
+ * [dark]는 MainActivity가 설정('화면 모드')과 폰 설정을 보고 정한다. Compose 상태라서 바꾸면 화면이 다시 그려진다.
+ */
 object Palette {
-    val Teal = Color(0xFF0B7A64)
-    val TealDark = Color(0xFF0B5B4B)
-    val TealSoft = Color(0xFFE3F2EE)
-    val Bg = Color(0xFFF4F6F8)
-    val Ink = Color(0xFF15181D)
-    val Muted = Color(0xFF5B6470)
-    val Sub = Color(0xFF3F4A55)
-    val Line = Color(0xFFE3E7EC)
-    val Border = Color(0xFFD5DBE1)
-    val Chip = Color(0xFFF1F3F5)
-    val Track = Color(0xFFE8ECEF)
-    val Blue = Color(0xFF2F62C9)
-    val BlueSoft = Color(0xFFEAF0FB)
-    val Orange = Color(0xFFC2540A)
-    val OrangeSoft = Color(0xFFFBEDE3)
-    val BarSoft = Color(0xFFB9DDD4)
-    val BlueSoft2 = Color(0xFFC3D3F3)
+    var dark by mutableStateOf(false)
+
+    private fun pick(light: Long, darkColor: Long) = Color(if (dark) darkColor else light)
+
+    val Teal: Color get() = pick(0xFF0B7A64, 0xFF1E9C7D)
+    val TealDark: Color get() = pick(0xFF0B5B4B, 0xFF7FD9BF)
+    val TealSoft: Color get() = pick(0xFFE3F2EE, 0xFF15342D)
+    val Bg: Color get() = pick(0xFFF4F6F8, 0xFF101316)
+    /** 카드·시트·아래 탭 바탕 (밝게는 흰색) */
+    val Card: Color get() = pick(0xFFFFFFFF, 0xFF1B1F24)
+    val Ink: Color get() = pick(0xFF15181D, 0xFFE8EBEE)
+    /** Ink 바탕 위 글자 */
+    val OnInk: Color get() = pick(0xFFFFFFFF, 0xFF15181D)
+    val Muted: Color get() = pick(0xFF5B6470, 0xFF9AA3AD)
+    val Sub: Color get() = pick(0xFF3F4A55, 0xFFBAC2CA)
+    val Line: Color get() = pick(0xFFE3E7EC, 0xFF2B3138)
+    val Border: Color get() = pick(0xFFD5DBE1, 0xFF3A424B)
+    val Chip: Color get() = pick(0xFFF1F3F5, 0xFF262B31)
+    val Track: Color get() = pick(0xFFE8ECEF, 0xFF2A3037)
+    val Blue: Color get() = pick(0xFF2F62C9, 0xFF7EA6F2)
+    val BlueSoft: Color get() = pick(0xFFEAF0FB, 0xFF1C2840)
+    val Orange: Color get() = pick(0xFFC2540A, 0xFFF29A5E)
+    val OrangeSoft: Color get() = pick(0xFFFBEDE3, 0xFF3B2618)
+    val BarSoft: Color get() = pick(0xFFB9DDD4, 0xFF2B5A4F)
+    val BlueSoft2: Color get() = pick(0xFFC3D3F3, 0xFF2E4470)
+    /** 되돌리기 알림 바탕 */
+    val Snack: Color get() = pick(0xFF22282E, 0xFF323941)
 
     /** 원 그래프 조각 색. 순서대로 쓴다. 마지막은 '기타'용 회색. */
-    val Chart = listOf(
-        Teal, Blue, Color(0xFFE08A2E), Color(0xFF8A5CD1), Color(0xFFD6577A), Color(0xFF3AA6B9),
+    val Chart: List<Color>
+        get() = listOf(Teal, Blue, Color(0xFFE08A2E), Color(0xFF8A5CD1), Color(0xFFD6577A), Color(0xFF3AA6B9))
+    val ChartOther: Color get() = pick(0xFFA3ACB6, 0xFF6B7580)
+
+    /** 달력에서 많이 쓴 날 칠하는 색 (설정에서 고름) */
+    val Tints: List<Pair<String, Color>> = listOf(
+        "orange" to Color(0xFFF28C28),
+        "red" to Color(0xFFE5484D),
+        "purple" to Color(0xFF8E4EC6),
+        "blue" to Color(0xFF3E63DD),
+        "pink" to Color(0xFFD6409F),
     )
-    val ChartOther = Color(0xFFA3ACB6)
+    val TintNames = mapOf("orange" to "주황", "red" to "빨강", "purple" to "보라", "blue" to "파랑", "pink" to "분홍")
+    fun tint(key: String): Color = Tints.firstOrNull { it.first == key }?.second ?: Tints[0].second
 }
 
 /** 한글 화면용 글꼴 Pretendard (SIL OFL 1.1, assets/licenses/pretendard-OFL.txt) */
@@ -131,9 +156,9 @@ private val AppTypography = Typography().let { t ->
 
 @Composable
 fun GagyebuTheme(content: @Composable () -> Unit) {
-    MaterialTheme(
-        typography = AppTypography,
-        colorScheme = lightColorScheme(
+    val dark = Palette.dark
+    val scheme = if (dark) {
+        darkColorScheme(
             primary = Palette.Teal,
             onPrimary = Color.White,
             primaryContainer = Palette.TealSoft,
@@ -141,21 +166,43 @@ fun GagyebuTheme(content: @Composable () -> Unit) {
             secondary = Palette.Blue,
             background = Palette.Bg,
             onBackground = Palette.Ink,
-            surface = Color.White,
+            surface = Palette.Card,
             onSurface = Palette.Ink,
             surfaceVariant = Palette.Chip,
             onSurfaceVariant = Palette.Muted,
-            surfaceContainerLowest = Color.White,
-            surfaceContainerLow = Color.White,
-            surfaceContainer = Color.White,
-            surfaceContainerHigh = Color.White,
+            surfaceContainerLowest = Palette.Card,
+            surfaceContainerLow = Palette.Card,
+            surfaceContainer = Palette.Card,
+            surfaceContainerHigh = Palette.Card,
             surfaceContainerHighest = Palette.Chip,
             outline = Palette.Border,
             outlineVariant = Palette.Line,
             error = Palette.Orange,
-        ),
-        content = content,
-    )
+        )
+    } else {
+        lightColorScheme(
+            primary = Palette.Teal,
+            onPrimary = Color.White,
+            primaryContainer = Palette.TealSoft,
+            onPrimaryContainer = Palette.TealDark,
+            secondary = Palette.Blue,
+            background = Palette.Bg,
+            onBackground = Palette.Ink,
+            surface = Palette.Card,
+            onSurface = Palette.Ink,
+            surfaceVariant = Palette.Chip,
+            onSurfaceVariant = Palette.Muted,
+            surfaceContainerLowest = Palette.Card,
+            surfaceContainerLow = Palette.Card,
+            surfaceContainer = Palette.Card,
+            surfaceContainerHigh = Palette.Card,
+            surfaceContainerHighest = Palette.Chip,
+            outline = Palette.Border,
+            outlineVariant = Palette.Line,
+            error = Palette.Orange,
+        )
+    }
+    MaterialTheme(typography = AppTypography, colorScheme = scheme, content = content)
 }
 
 // ---------------- 아이콘 (선 아이콘을 직접 그린다) ----------------
@@ -193,6 +240,8 @@ object AppIcons {
     val Calendar by lazy {
         strokeIcon("calendar", "M5.5 5h13A1.5 1.5 0 0 1 20 6.5V19a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 19V6.5A1.5 1.5 0 0 1 5.5 5z", "M4 10h16", "M8 3v4M16 3v4")
     }
+    val Search by lazy { strokeIcon("search", circle(11f, 11f, 6.5f), "m16 16 4.5 4.5", width = 2f) }
+    val Swap by lazy { strokeIcon("swap", "M4 8h15", "m15.5 4.5 3.5 3.5-3.5 3.5", "M20 16H5", "m8.5 12.5-3.5 3.5 3.5 3.5", width = 2f) }
     val Bell by lazy { strokeIcon("bell", "M6 16V11a6 6 0 1 1 12 0v5l1.5 2h-15z", "M10 20.5a2 2 0 0 0 4 0") }
 }
 
@@ -206,8 +255,19 @@ fun num(n: Long): String = numberFormat.format(n)
 /** 막대 그래프 위 짧은 금액: 787,700 -> "79만" */
 fun manwon(n: Long): String = if (n < 10_000) num(n) else "${(n + 5_000) / 10_000}만"
 
+/** 달력 칸에 들어갈 짧은 금액: 8,500 / 1.2만 / 120만 */
+fun shortWon(n: Long): String = when {
+    n < 10_000 -> num(n)
+    n < 1_000_000 -> {
+        val v = n / 1_000L / 10.0
+        if (v == Math.floor(v)) "${v.toLong()}만" else "${"%.1f".format(v)}만"
+    }
+    else -> "${n / 10_000}만"
+}
+
 fun dayLabel(date: LocalDate, today: LocalDate = LocalDate.now()): String {
-    val md = "${date.monthValue}월 ${date.dayOfMonth}일"
+    // 올해가 아니면 연도도 붙인다 (목록·검색의 '전체 기간')
+    val md = (if (date.year != today.year) "${date.year}년 " else "") + "${date.monthValue}월 ${date.dayOfMonth}일"
     return when (date) {
         today -> "오늘 · $md"
         today.minusDays(1) -> "어제 · $md"
@@ -243,7 +303,7 @@ fun WhiteCard(
         modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(20.dp))
-            .background(Color.White)
+            .background(Palette.Card)
             .padding(padding),
         content = content,
     )
@@ -289,7 +349,7 @@ private fun ToggleHalf(text: String, selected: Boolean, accent: Color, onClick: 
         modifier
             .height(40.dp)
             .clip(RoundedCornerShape(9.dp))
-            .background(if (selected) Color.White else Color.Transparent)
+            .background(if (selected) Palette.Card else Color.Transparent)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
@@ -297,7 +357,7 @@ private fun ToggleHalf(text: String, selected: Boolean, accent: Color, onClick: 
             text,
             fontSize = 15.sp,
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-            color = if (selected) accent else Color(0xFF4A5563),
+            color = if (selected) accent else Palette.Sub,
         )
     }
 }
@@ -309,7 +369,7 @@ fun PickChip(label: String, selected: Boolean, onClick: () -> Unit, modifier: Mo
         modifier
             .height(40.dp)
             .clip(RoundedCornerShape(50))
-            .background(if (selected) Palette.TealSoft else Color.White)
+            .background(if (selected) Palette.TealSoft else Palette.Card)
             .border(
                 width = if (selected) 1.5.dp else 1.dp,
                 color = if (selected) Palette.Teal else Palette.Border,

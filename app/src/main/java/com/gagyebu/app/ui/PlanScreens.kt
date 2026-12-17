@@ -152,7 +152,7 @@ fun FixedScreen(onBack: () -> Unit, vm: FixedViewModel = viewModel()) {
 
     editing?.let { target ->
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        ModalBottomSheet(onDismissRequest = { editing = null }, sheetState = sheetState, containerColor = Color.White) {
+        ModalBottomSheet(onDismissRequest = { editing = null }, sheetState = sheetState, containerColor = Palette.Card) {
             FixedEditor(
                 target = target,
                 categories = cats.filter { !it.archived },
@@ -414,7 +414,7 @@ fun SavingsScreen(onBack: () -> Unit, vm: SavingsViewModel = viewModel()) {
 
     editing?.let { target ->
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        ModalBottomSheet(onDismissRequest = { editing = null }, sheetState = sheetState, containerColor = Color.White) {
+        ModalBottomSheet(onDismissRequest = { editing = null }, sheetState = sheetState, containerColor = Palette.Card) {
             GoalEditor(
                 target = target,
                 onSave = { g ->

@@ -73,17 +73,34 @@ class InboxViewModel(app: Application) : AndroidViewModel(app) {
         InboxState(p, d, c)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), InboxState())
 
-    fun save(p: PendingPayment, categoryId: Long?) = viewModelScope.launch { repo.savePending(p, categoryId) }
-    fun discard(p: PendingPayment) = viewModelScope.launch { repo.discardPending(p) }
+    // 저장·버리기 뒤 5초 동안 '되돌리기'를 띄운다 (실수로 누른 경우)
+    fun save(p: PendingPayment, categoryId: Long?, label: String) = viewModelScope.launch {
+        val undo = repo.savePending(p, categoryId)
+        repo.offerUndo("${p.merchant.ifBlank { "결제" }}${if (categoryId != null) " → $label" else ""} 저장했어요", undo)
+    }
+
+    fun discard(p: PendingPayment) = viewModelScope.launch {
+        val undo = repo.discardPending(p)
+        repo.offerUndo("${p.merchant.ifBlank { "결제" }} 알림을 버렸어요", undo)
+    }
+
+    fun discardBoth(a: PendingPayment, b: PendingPayment) = viewModelScope.launch {
+        val u1 = repo.discardPending(a)
+        val u2 = repo.discardPending(b)
+        repo.offerUndo("내 계좌 이체 2건을 버렸어요") { u2(); u1() }
+    }
+
     fun restore(p: PendingPayment) = viewModelScope.launch { repo.restorePending(p) }
-    suspend fun saveAll(choices: Map<Long, Long>, skip: Set<Long>): Int = repo.saveAllPending(choices, skip)
+
+    fun saveAll(choices: Map<Long, Long>, skip: Set<Long>) = viewModelScope.launch {
+        val (n, undo) = repo.saveAllPending(choices, skip)
+        if (n > 0) repo.offerUndo("${n}건 저장했어요", undo)
+    }
 }
 
 @Composable
 fun InboxScreen(onGoHome: () -> Unit, onEditPending: (Long) -> Unit, vm: InboxViewModel = viewModel()) {
     val s by vm.state.collectAsStateWithLifecycle()
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     var showDiscarded by remember { mutableStateOf(false) }
     val choices = remember { mutableStateMapOf<Long, Long>() }
     val lookup = remember(s.categories) { CategoryLookup(s.categories) }
@@ -95,11 +112,8 @@ fun InboxScreen(onGoHome: () -> Unit, onEditPending: (Long) -> Unit, vm: InboxVi
         ScreenTitle("대기함") {
             if (!showDiscarded && readyCount > 0) {
                 TextButton(onClick = {
-                    scope.launch {
-                        val n = vm.saveAll(choices.toMap(), transferPairs.keys)
-                        choices.clear()
-                        Toast.makeText(context, "${n}건 저장했어요", Toast.LENGTH_SHORT).show()
-                    }
+                    vm.saveAll(choices.toMap(), transferPairs.keys)
+                    choices.clear()
                 }) { Text("분류된 ${readyCount}건 저장", color = Palette.Teal, fontWeight = FontWeight.SemiBold) }
             }
         }
@@ -131,13 +145,16 @@ fun InboxScreen(onGoHome: () -> Unit, onEditPending: (Long) -> Unit, vm: InboxVi
                         categories = s.categories,
                         chosen = choices[p.id],
                         onChoose = { choices[p.id] = it },
-                        onSave = { vm.save(p, choices[p.id] ?: p.suggestedCategoryId); choices.remove(p.id) },
+                        onSave = {
+                            val cat = choices[p.id] ?: p.suggestedCategoryId
+                            vm.save(p, cat, lookup.label(cat))
+                            choices.remove(p.id)
+                        },
                         onDiscard = { vm.discard(p); choices.remove(p.id) },
                         onEdit = { onEditPending(p.id) },
                         transferPartner = transferPairs[p.id],
                         onDiscardBoth = { partner ->
-                            vm.discard(p)
-                            vm.discard(partner)
+                            vm.discardBoth(p, partner)
                             choices.remove(p.id)
                             choices.remove(partner.id)
                         },
@@ -299,7 +316,7 @@ private fun SmallPick(label: String, selected: Boolean, light: Boolean = false, 
         Modifier
             .height(if (light) 30.dp else 34.dp)
             .clip(RoundedCornerShape(50))
-            .background(if (selected) Palette.TealSoft else if (light) Palette.Bg else Color.White)
+            .background(if (selected) Palette.TealSoft else if (light) Palette.Bg else Palette.Card)
             .border(
                 width = if (selected) 1.5.dp else 1.dp,
                 color = if (selected) Palette.Teal else if (light) Color.Transparent else Palette.Line,

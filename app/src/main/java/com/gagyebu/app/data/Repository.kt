@@ -138,6 +138,67 @@ class Prefs(context: Context) {
         get() = sp.getLong("savings_parent_id", -1L)
         set(value) = sp.edit { putLong("savings_parent_id", value) }
 
+    // ----- 화면 (0.5.0) -----
+
+    /** 화면 모드: system(폰 설정 따라) / light / dark */
+    private val _theme = MutableStateFlow(sp.getString("theme", "system") ?: "system")
+    val theme: StateFlow<String> = _theme
+    fun setTheme(v: String) {
+        sp.edit { putString("theme", v) }
+        _theme.value = v
+    }
+
+    /** 넓은 화면(폴드 펼침)에서 달력과 목록 자리 바꾸기 */
+    private val _homeSwap = MutableStateFlow(sp.getBoolean("home_swap", false))
+    val homeSwap: StateFlow<Boolean> = _homeSwap
+    fun setHomeSwap(v: Boolean) {
+        sp.edit { putBoolean("home_swap", v) }
+        _homeSwap.value = v
+    }
+
+    /** 달력에서 하루 예산보다 많이 쓴 날 칠하기 (기본 꺼짐) */
+    private val _tintOn = MutableStateFlow(sp.getBoolean("day_tint_on", false))
+    val dayTintOn: StateFlow<Boolean> = _tintOn
+    private val _tintColor = MutableStateFlow(sp.getString("day_tint_color", "orange") ?: "orange")
+    val dayTintColor: StateFlow<String> = _tintColor
+    fun setDayTint(on: Boolean, color: String = _tintColor.value) {
+        sp.edit { putBoolean("day_tint_on", on); putString("day_tint_color", color) }
+        _tintOn.value = on
+        _tintColor.value = color
+    }
+
+    // ----- 카테고리 예산 (대분류 id -> 한 달 예산) -----
+
+    private val _catBudgets = MutableStateFlow(catBudgetsFromJson(sp.getString("cat_budgets", null)))
+    val catBudgets: StateFlow<Map<Long, Long>> = _catBudgets
+    fun setCatBudget(categoryId: Long, amount: Long) {
+        val next = if (amount > 0) _catBudgets.value + (categoryId to amount) else _catBudgets.value - categoryId
+        sp.edit { putString("cat_budgets", catBudgetsToJson(next)) }
+        _catBudgets.value = next
+    }
+    private fun setCatBudgets(map: Map<Long, Long>) {
+        sp.edit { putString("cat_budgets", catBudgetsToJson(map)) }
+        _catBudgets.value = map
+    }
+    fun catAlertLevelSent(ym: YearMonth, categoryId: Long): Int = sp.getInt("alert_sent_${ym}_c$categoryId", 0)
+    fun setCatAlertLevelSent(ym: YearMonth, categoryId: Long, level: Int) =
+        sp.edit { putInt("alert_sent_${ym}_c$categoryId", level) }
+    fun clearCatAlerts(ym: YearMonth) = sp.edit {
+        sp.all.keys.filter { it.startsWith("alert_sent_${ym}_c") }.forEach { remove(it) }
+    }
+
+    private fun catBudgetsToJson(map: Map<Long, Long>): String =
+        JSONObject().apply { map.forEach { (k, v) -> put(k.toString(), v) } }.toString()
+
+    private fun catBudgetsFromJson(json: String?): Map<Long, Long> {
+        if (json.isNullOrBlank()) return emptyMap()
+        return runCatching {
+            val o = JSONObject(json)
+            o.keys().asSequence().mapNotNull { k -> k.toLongOrNull()?.let { it to o.optLong(k, 0L) } }
+                .filter { it.second > 0 }.toMap()
+        }.getOrDefault(emptyMap())
+    }
+
     // ----- 백업 -----
 
     fun toJson(): JSONObject = JSONObject().apply {
@@ -151,6 +212,11 @@ class Prefs(context: Context) {
         put("fixed", ExtrasJson.fixedToJson(fixedItems.value))
         put("goals", ExtrasJson.goalsToJson(savingsGoals.value))
         put("savingsParentId", savingsParentId)
+        put("theme", theme.value)
+        put("homeSwap", homeSwap.value)
+        put("dayTintOn", dayTintOn.value)
+        put("dayTintColor", dayTintColor.value)
+        put("catBudgets", catBudgetsToJson(catBudgets.value))
     }
 
     fun restore(o: JSONObject) {
@@ -167,6 +233,11 @@ class Prefs(context: Context) {
         setFixedItems(ExtrasJson.fixedFromJson(o.optString("fixed", "")))
         setSavingsGoals(ExtrasJson.goalsFromJson(o.optString("goals", "")))
         savingsParentId = o.optLong("savingsParentId", -1L)
+        // 0.5.0 이전 백업에는 없는 값들: 없으면 지금 설정을 그대로 둔다
+        if (o.has("theme")) setTheme(o.optString("theme", "system"))
+        if (o.has("homeSwap")) setHomeSwap(o.optBoolean("homeSwap", false))
+        if (o.has("dayTintOn")) setDayTint(o.optBoolean("dayTintOn", false), o.optString("dayTintColor", "orange"))
+        if (o.has("catBudgets")) setCatBudgets(catBudgetsFromJson(o.optString("catBudgets", "")))
     }
 }
 
@@ -184,6 +255,11 @@ object Time {
     fun monthStart(ym: YearMonth): Long = ym.atDay(1).atStartOfDay(zone).toInstant().toEpochMilli()
     fun dayStart(d: LocalDate): Long = d.atStartOfDay(zone).toInstant().toEpochMilli()
 }
+
+/** 방금 한 일을 되돌리는 함수 */
+typealias Undo = suspend () -> Unit
+
+data class UndoEvent(val message: String, val undo: Undo, val at: Long = System.nanoTime())
 
 /** 고정지출로 대기함에 올린 항목의 출처 표시 */
 const val FIXED_SOURCE = "gagyebu.fixed"
@@ -213,6 +289,21 @@ class Repository(private val db: AppDatabase, val prefs: Prefs) {
         return cats.filter { it.id == parent || it.parentId == parent }.map { it.id }.toSet()
     }
 
+    /** 기간 동안 대분류별로 쓴 돈 (카테고리 예산 알림용) */
+    suspend fun periodSpentByTop(ym: YearMonth): Map<Long, Long> {
+        val cats = db.categories().all().associateBy { it.id }
+        return db.ledger().rangeList(periodStartMillis(ym), periodEndMillis(ym))
+            .filter { it.kind == Kind.EXPENSE }
+            .mapNotNull { item ->
+                val c = item.categoryId?.let { cats[it] } ?: return@mapNotNull null
+                (c.parentId ?: c.id) to item.amount
+            }
+            .groupBy({ it.first }, { it.second })
+            .mapValues { (_, v) -> v.sum() }
+    }
+
+    suspend fun categoryName(id: Long): String? = db.categories().get(id)?.name
+
     /** 기간 동안 쓴 돈 (저축 빼고, 승인 취소는 빼서 계산) */
     suspend fun periodSpent(ym: YearMonth): Long {
         val saving = savingIds(db.categories().all())
@@ -222,6 +313,12 @@ class Repository(private val db: AppDatabase, val prefs: Prefs) {
     }
 
     /** 예산이나 알림 설정을 바꾸면 이번 기간 알림 기록을 지우고 다시 계산한다. */
+    fun setCatBudget(categoryId: Long, amount: Long) {
+        prefs.setCatBudget(categoryId, amount)
+        prefs.setCatAlertLevelSent(currentPeriod(), categoryId, 0)
+        requestBudgetCheck()
+    }
+
     fun setBudget(value: Long) {
         prefs.setBudget(value)
         prefs.setAlertLevelSent(currentPeriod(), 0)
@@ -231,18 +328,21 @@ class Repository(private val db: AppDatabase, val prefs: Prefs) {
     fun setAlertEnabled(on: Boolean) {
         prefs.setAlertEnabled(on)
         prefs.setAlertLevelSent(currentPeriod(), 0)
+        prefs.clearCatAlerts(currentPeriod())
         requestBudgetCheck()
     }
 
     fun setAlertThreshold(percent: Int) {
         prefs.setAlertThreshold(percent)
         prefs.setAlertLevelSent(currentPeriod(), 0)
+        prefs.clearCatAlerts(currentPeriod())
         requestBudgetCheck()
     }
 
     fun setMonthStartDay(day: Int) {
         prefs.setMonthStartDay(day)
         prefs.setAlertLevelSent(currentPeriod(), 0)
+        prefs.clearCatAlerts(currentPeriod())
         requestBudgetCheck()
     }
 
@@ -443,6 +543,28 @@ class Repository(private val db: AppDatabase, val prefs: Prefs) {
     /** 저축으로 저장한 모든 내역 (목표별 합계 계산용) */
     fun savingItems(): Flow<List<LedgerItem>> = db.ledger().observeRange(0L, Long.MAX_VALUE)
 
+    /** 모든 기간의 내역 (목록·검색의 '전체 기간') */
+    fun allItems(): Flow<List<LedgerItem>> = db.ledger().observeRange(0L, Long.MAX_VALUE)
+
+    // ---------- 되돌리기 ----------
+
+    /** 방금 한 일을 되돌리는 알림. 화면 아래 '되돌리기'로 보여준다. */
+    val undoEvents = MutableSharedFlow<UndoEvent>(extraBufferCapacity = 4)
+    fun offerUndo(message: String, undo: Undo) {
+        undoEvents.tryEmit(UndoEvent(message, undo))
+    }
+
+    /** 가맹점 기억(정확한 이름·브랜드)을 바꾸기 전 상태 */
+    private suspend fun rulesBefore(merchant: String): List<Pair<String, MerchantRule?>> {
+        if (merchant.isBlank()) return emptyList()
+        val keys = listOfNotNull(MerchantKey.exact(merchant), MerchantKey.brand(merchant).takeIf { it.isNotBlank() }?.let { "b:$it" })
+        return keys.map { it to db.rules().get(it) }
+    }
+
+    private suspend fun restoreRules(before: List<Pair<String, MerchantRule?>>) {
+        before.forEach { (key, rule) -> if (rule == null) db.rules().delete(key) else db.rules().put(rule) }
+    }
+
     // ---------- 백업·내보내기 ----------
 
     suspend fun exportBackupJson(): String {
@@ -612,10 +734,11 @@ class Repository(private val db: AppDatabase, val prefs: Prefs) {
         if (brand.isNotBlank()) db.rules().put(MerchantRule("b:$brand", categoryId))
     }
 
-    suspend fun savePending(p: PendingPayment, categoryId: Long?) {
+    suspend fun savePending(p: PendingPayment, categoryId: Long?): Undo {
         val isCancel = p.txType == TxType.CANCEL.name
         val kind = if (p.txType == TxType.INCOME.name) Kind.INCOME else Kind.EXPENSE
-        db.ledger().insert(
+        val before = if (categoryId != null) rulesBefore(p.merchant) else emptyList()
+        val ledgerId = db.ledger().insert(
             LedgerItem(
                 kind = kind,
                 amount = if (isCancel) -p.amount else p.amount,
@@ -629,26 +752,35 @@ class Repository(private val db: AppDatabase, val prefs: Prefs) {
         db.pending().update(p.copy(status = PendingStatus.SAVED))
         if (categoryId != null) rememberMerchant(p.merchant, categoryId)
         requestBudgetCheck()
+        return {
+            db.ledger().delete(ledgerId)
+            db.pending().get(p.id)?.let { db.pending().update(it.copy(status = PendingStatus.PENDING)) }
+            restoreRules(before)
+            requestBudgetCheck()
+        }
     }
 
     /**
      * 카테고리가 정해진 결제만 한꺼번에 저장한다 (고른 것 또는 추천된 것).
      * skip: 저장하지 않을 결제 (예: 내 계좌끼리 옮긴 돈). 돌려주는 값: 저장한 건수.
      */
-    suspend fun saveAllPending(choices: Map<Long, Long>, skip: Set<Long> = emptySet()): Int =
+    suspend fun saveAllPending(choices: Map<Long, Long>, skip: Set<Long> = emptySet()): Pair<Int, Undo> =
         inboxLock.withLock {
-            var n = 0
+            val undos = mutableListOf<Undo>()
             db.pending().allPending().forEach { p ->
                 if (p.id in skip) return@forEach
                 val cat = choices[p.id] ?: p.suggestedCategoryId ?: return@forEach
-                savePending(p, cat)
-                n++
+                undos += savePending(p, cat)
             }
-            n
+            val undo: Undo = { undos.asReversed().forEach { it() } }
+            undos.size to undo
         }
 
-    suspend fun discardPending(p: PendingPayment) =
+    /** 버리기. 되돌리기 함수를 돌려준다. */
+    suspend fun discardPending(p: PendingPayment): Undo {
         db.pending().update(p.copy(status = PendingStatus.DISCARDED))
+        return { db.pending().get(p.id)?.let { db.pending().update(it.copy(status = PendingStatus.PENDING)) } }
+    }
 
     suspend fun restorePending(p: PendingPayment) =
         db.pending().update(p.copy(status = PendingStatus.PENDING))
@@ -663,9 +795,15 @@ class Repository(private val db: AppDatabase, val prefs: Prefs) {
         return id
     }
 
-    suspend fun deleteItem(id: Long) {
+    /** 내역 지우기. 되돌리기 함수를 돌려준다. */
+    suspend fun deleteItem(id: Long): Undo {
+        val item = db.ledger().get(id)
         db.ledger().delete(id)
         requestBudgetCheck()
+        return {
+            if (item != null) db.ledger().insertAll(listOf(item))
+            requestBudgetCheck()
+        }
     }
 
     // ---------- 카테고리 ----------

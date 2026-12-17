@@ -75,7 +75,10 @@ import com.gagyebu.app.data.Kind
 import com.gagyebu.app.data.SourceApp
 import com.gagyebu.app.notify.BudgetAlerter
 import com.gagyebu.app.notify.PaymentListenerService
+import com.gagyebu.app.core.Periods
 import com.gagyebu.app.repo
+import com.gagyebu.app.widget.BudgetWidget
+import androidx.compose.ui.text.input.KeyboardType
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.stateIn
@@ -167,8 +170,10 @@ fun MoreScreen(
             MenuRow("한 달 시작일", if (startDay == 1) "매달 1일" else "매달 ${startDay}일") { showStartDay = true }
             MenuRow("고정 지출·수입", if (fixedItems.isEmpty()) "월세·구독료" else "${fixedItems.count { it.active }}개", onClick = onFixed)
             MenuRow("저축", if (goals.isEmpty()) "시작일부터 모은 돈" else "목표 ${goals.size}개", onClick = onSavings)
-            MenuRow("카테고리 편집", "이모지·소분류", onClick = onCategories)
+            MenuRow("카테고리 편집", "이모지·소분류·예산", onClick = onCategories)
         }
+        Spacer(Modifier.height(12.dp))
+        DisplaySettingsCard(budget)
         Spacer(Modifier.height(12.dp))
         if ((alertOn || inboxNotifyOn) && !canNotify) {
             Text(
@@ -301,13 +306,113 @@ fun MoreScreen(
     }
 }
 
+/** 화면 모드 · 많이 쓴 날 색칠 · 홈 화면 위젯 */
+@Composable
+private fun DisplaySettingsCard(budget: Long) {
+    val context = LocalContext.current
+    val prefs = context.repo.prefs
+    val theme by prefs.theme.collectAsStateWithLifecycle()
+    val tintOn by prefs.dayTintOn.collectAsStateWithLifecycle()
+    val tintColor by prefs.dayTintColor.collectAsStateWithLifecycle()
+    val startDay by prefs.monthStartDay.collectAsStateWithLifecycle()
+    var showWidget by remember { mutableStateOf(false) }
+    val days = remember(startDay) {
+        val ym = context.repo.currentPeriod()
+        java.time.temporal.ChronoUnit.DAYS.between(Periods.start(ym, startDay), Periods.lastDay(ym, startDay)) + 1
+    }
+    val perDay = if (budget > 0) budget / days / 100 * 100 else 0L
+
+    WhiteCard(Modifier.padding(horizontal = 16.dp), padding = 16.dp) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("화면 모드", fontSize = 15.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+            val modes = listOf("system" to "시스템", "light" to "밝게", "dark" to "어둡게")
+            SmallSegment(
+                options = modes.map { it.second },
+                selected = modes.indexOfFirst { it.first == theme }.coerceAtLeast(0),
+                onSelect = { prefs.setTheme(modes[it].first) },
+            )
+        }
+        Spacer(Modifier.height(18.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("달력에서 많이 쓴 날 색칠", fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                Text(
+                    if (budget > 0) "하루 예산(${won(perDay)})보다 많이 쓴 날을 칠해요" else "한 달 예산을 정하면 쓸 수 있어요",
+                    fontSize = 12.sp,
+                    color = Palette.Muted,
+                )
+            }
+            Switch(
+                checked = tintOn && budget > 0,
+                enabled = budget > 0,
+                onCheckedChange = { prefs.setDayTint(it) },
+                colors = SwitchDefaults.colors(checkedTrackColor = Palette.Teal),
+            )
+        }
+        if (tintOn && budget > 0) {
+            Spacer(Modifier.height(12.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Palette.Tints.forEach { (key, color) ->
+                    val on = key == tintColor
+                    Box(
+                        Modifier
+                            .size(34.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(color)
+                            .border(if (on) 3.dp else 0.dp, if (on) Palette.Ink else Color.Transparent, RoundedCornerShape(50))
+                            .clickable { prefs.setDayTint(true, key) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (on) Icon(AppIcons.Check, contentDescription = Palette.TintNames[key], tint = Color.White, modifier = Modifier.size(18.dp))
+                    }
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            Text("하루 예산보다 많으면 연하게, 2배 넘으면 진하게 칠해요", fontSize = 12.sp, color = Palette.Muted)
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable { showWidget = true }.padding(vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("홈 화면 위젯", fontSize = 15.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+            Text(if (BudgetWidget.isAdded(context)) "추가됨" else "쓰고 싶을 때만", fontSize = 13.sp, color = Palette.Muted)
+            Spacer(Modifier.width(4.dp))
+            Icon(AppIcons.Right, contentDescription = null, tint = Palette.ChartOther, modifier = Modifier.size(18.dp))
+        }
+    }
+
+    if (showWidget) {
+        AlertDialog(
+            onDismissRequest = { showWidget = false },
+            containerColor = Palette.Card,
+            title = { Text("홈 화면 위젯") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("폰 홈 화면에 이번 달 남은 생활비, 쓴 돈, 대기함 결제 수를 띄워요. '+ 입력'을 누르면 바로 입력 화면이 열려요.", fontSize = 14.sp)
+                    Text("원할 때만 추가하고, 필요 없으면 홈 화면에서 위젯을 길게 눌러 지우면 돼요.", fontSize = 13.sp, color = Palette.Muted)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showWidget = false
+                    if (!BudgetWidget.requestPin(context)) {
+                        Toast.makeText(context, "홈 화면 빈 곳을 길게 누르고 '위젯' → '가계부'를 골라 주세요", Toast.LENGTH_LONG).show()
+                    }
+                }) { Text("홈 화면에 추가") }
+            },
+            dismissButton = { TextButton(onClick = { showWidget = false }) { Text("닫기") } },
+        )
+    }
+}
+
 /** 한 달 시작일 고르기 (월급날 등). 1~28일을 달력처럼 놓고 누른다. */
 @Composable
 private fun StartDayDialog(current: Int, onSave: (Int) -> Unit, onDismiss: () -> Unit) {
     var day by remember { mutableIntStateOf(current) }
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = Color.White,
+        containerColor = Palette.Card,
         title = { Text("한 달 시작일") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -387,7 +492,17 @@ class CategoriesViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { repo.addCategory(name, emoji, kind, parentId) }
 
     fun update(c: Category) = viewModelScope.launch { repo.updateCategory(c) }
-    fun archive(c: Category) = viewModelScope.launch { repo.archiveCategory(c) }
+    fun archive(c: Category) = viewModelScope.launch {
+        repo.archiveCategory(c)
+        if (c.id in repo.prefs.catBudgets.value) repo.setCatBudget(c.id, 0)
+    }
+
+    val catBudgets: StateFlow<Map<Long, Long>> = repo.prefs.catBudgets
+    fun setBudget(categoryId: Long, amount: Long) = repo.setCatBudget(categoryId, amount)
+
+    /** 카테고리 예산을 정할 수 있는지: 지출 대분류이고 저축이 아닌 것 */
+    fun canBudget(c: Category): Boolean =
+        c.kind == Kind.EXPENSE && c.parentId == null && c.id != repo.prefs.savingsParentId
 }
 
 val EMOJIS = listOf(
@@ -405,6 +520,7 @@ fun CategoriesScreen(onBack: () -> Unit, vm: CategoriesViewModel = viewModel()) 
     // 편집 중인 카테고리. id 0 = 새로 만들기
     var editing by remember { mutableStateOf<Category?>(null) }
 
+    val budgets by vm.catBudgets.collectAsStateWithLifecycle()
     val live = all.filter { !it.archived }
     val parents = live.filter { it.kind == kind && it.parentId == null }
 
@@ -425,14 +541,17 @@ fun CategoriesScreen(onBack: () -> Unit, vm: CategoriesViewModel = viewModel()) 
                     Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(16.dp))
-                        .background(Color.White)
+                        .background(Palette.Card)
                         .clickable { editing = c }
                         .padding(horizontal = 16.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     CategoryIcon(c.emoji, size = 36.dp)
                     Spacer(Modifier.width(12.dp))
-                    Text(c.name, fontSize = 15.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                    Column(Modifier.weight(1f)) {
+                        Text(c.name, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                        budgets[c.id]?.let { Text("예산 ${won(it)}", fontSize = 12.sp, color = Palette.TealDark) }
+                    }
                     if (subs.isNotEmpty()) {
                         Text(
                             subs.joinToString(" · ") { it.name },
@@ -462,12 +581,14 @@ fun CategoriesScreen(onBack: () -> Unit, vm: CategoriesViewModel = viewModel()) 
 
     editing?.let { target ->
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        ModalBottomSheet(onDismissRequest = { editing = null }, sheetState = sheetState, containerColor = Color.White) {
+        ModalBottomSheet(onDismissRequest = { editing = null }, sheetState = sheetState, containerColor = Palette.Card) {
             CategoryEditor(
                 target = target,
                 subs = live.filter { it.parentId == target.id && target.id != 0L },
-                onSave = { name, emoji ->
+                budget = if (target.id != 0L && vm.canBudget(target)) budgets[target.id] ?: 0L else null,
+                onSave = { name, emoji, budget ->
                     if (target.id == 0L) vm.add(name, emoji, target.kind) else vm.update(target.copy(name = name, emoji = emoji))
+                    if (budget != null && target.id != 0L) vm.setBudget(target.id, budget)
                     editing = null
                 },
                 onArchive = { vm.archive(target); editing = null },
@@ -482,7 +603,9 @@ fun CategoriesScreen(onBack: () -> Unit, vm: CategoriesViewModel = viewModel()) 
 private fun CategoryEditor(
     target: Category,
     subs: List<Category>,
-    onSave: (String, String) -> Unit,
+    /** 카테고리 예산 (null이면 정할 수 없는 카테고리) */
+    budget: Long?,
+    onSave: (String, String, Long?) -> Unit,
     onArchive: () -> Unit,
     onAddSub: (String) -> Unit,
     onRemoveSub: (Category) -> Unit,
@@ -491,6 +614,7 @@ private fun CategoryEditor(
     var emoji by remember(target.id) { mutableStateOf(target.emoji) }
     var subName by remember { mutableStateOf("") }
     var customEmoji by remember(target.id) { mutableStateOf("") }
+    var budgetText by remember(target.id) { mutableStateOf(budget?.takeIf { it > 0 }?.toString() ?: "") }
     var confirmArchive by remember { mutableStateOf(false) }
 
     Column(
@@ -575,6 +699,23 @@ private fun CategoryEditor(
             }
         }
 
+        if (budget != null) {
+            Text("이 카테고리 한 달 예산 (선택)", fontSize = 12.sp, color = Palette.Muted)
+            OutlinedTextField(
+                value = budgetText,
+                onValueChange = { v -> budgetText = v.filter { it.isDigit() }.take(10) },
+                placeholder = { Text("예: 300000") },
+                suffix = { Text("원") },
+                singleLine = true,
+                supportingText = {
+                    val v = budgetText.toLongOrNull() ?: 0L
+                    Text(if (v > 0) won(v) + " · 통계와 예산 알림에 쓰여요" else "비워 두면 정하지 않아요")
+                },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (target.id != 0L) {
                 OutlinedButton(onClick = { confirmArchive = true }, modifier = Modifier.weight(1f).height(52.dp)) {
@@ -582,7 +723,9 @@ private fun CategoryEditor(
                 }
             }
             Button(
-                onClick = { if (name.isNotBlank()) onSave(name.trim(), emoji) },
+                onClick = {
+                    if (name.isNotBlank()) onSave(name.trim(), emoji, if (budget != null) budgetText.toLongOrNull() ?: 0L else null)
+                },
                 enabled = name.isNotBlank(),
                 modifier = Modifier.weight(2f).height(52.dp),
             ) { Text(if (target.id == 0L) "추가하기" else "저장") }
@@ -646,7 +789,7 @@ fun SourcesScreen(onBack: () -> Unit, vm: SourcesViewModel = viewModel()) {
                     Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(16.dp))
-                        .background(Color.White)
+                        .background(Palette.Card)
                         .padding(horizontal = 16.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {

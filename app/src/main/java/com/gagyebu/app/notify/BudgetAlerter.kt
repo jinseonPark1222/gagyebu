@@ -33,6 +33,7 @@ class BudgetAlerter(private val context: Context, private val repo: Repository) 
         lock.withLock {
             val prefs = repo.prefs
             if (!prefs.alertEnabled.value) return@withLock
+            runCatching { checkCategories() }
             val budget = prefs.budget.value
             if (budget <= 0) return@withLock
 
@@ -48,16 +49,30 @@ class BudgetAlerter(private val context: Context, private val repo: Repository) 
         }
     }
 
+    /** 카테고리 예산: 기준에 닿으면 한 번, 넘으면 한 번 (카테고리마다) */
+    private suspend fun checkCategories() {
+        val prefs = repo.prefs
+        val budgets = prefs.catBudgets.value
+        if (budgets.isEmpty()) return
+        val ym = repo.currentPeriod()
+        val spentByTop = repo.periodSpentByTop(ym)
+        for ((catId, budget) in budgets) {
+            if (budget <= 0) continue
+            val spent = spentByTop[catId] ?: 0L
+            val level = BudgetMath.alertLevel(spent, budget, prefs.alertThreshold.value)
+            if (level <= prefs.catAlertLevelSent(ym, catId)) continue
+            if (!canNotify(context)) return
+            val name = repo.categoryName(catId) ?: continue
+            val percent = BudgetMath.usedPercent(spent, budget)
+            val title = if (level >= 2) "$name 예산을 넘었어요" else "$name 예산의 $percent%를 썼어요"
+            val text = "이번 달 $name ${won(spent)} / 예산 ${won(budget)}"
+            post(CAT_NOTIFICATION_BASE + (catId % 10_000).toInt(), title, text)
+            prefs.setCatAlertLevelSent(ym, catId, level)
+        }
+    }
+
     @SuppressLint("MissingPermission")
     private fun show(level: Int, spent: Long, budget: Long, daysLeft: Int) {
-        val manager = NotificationManagerCompat.from(context)
-        manager.createNotificationChannel(
-            NotificationChannelCompat.Builder(CHANNEL_ID, NotificationManagerCompat.IMPORTANCE_DEFAULT)
-                .setName("예산 알림")
-                .setDescription("이번 달 지출이 예산에 가까워지거나 넘으면 알려줘요")
-                .build()
-        )
-
         val percent = BudgetMath.usedPercent(spent, budget)
         val remaining = budget - spent
         val (title, text) = if (level >= 2) {
@@ -66,6 +81,18 @@ class BudgetAlerter(private val context: Context, private val repo: Repository) 
             "이번 달 예산의 $percent%를 썼어요" to
                 "남은 생활비 ${won(remaining)} · ${daysLeft}일 동안 하루 ${won(BudgetMath.dailyAllowance(remaining, daysLeft))}씩 쓰면 돼요"
         }
+        post(NOTIFICATION_ID, title, text)
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun post(id: Int, title: String, text: String) {
+        val manager = NotificationManagerCompat.from(context)
+        manager.createNotificationChannel(
+            NotificationChannelCompat.Builder(CHANNEL_ID, NotificationManagerCompat.IMPORTANCE_DEFAULT)
+                .setName("예산 알림")
+                .setDescription("이번 달 지출이 예산에 가까워지거나 넘으면 알려줘요")
+                .build()
+        )
 
         val open = PendingIntent.getActivity(
             context,
@@ -82,12 +109,13 @@ class BudgetAlerter(private val context: Context, private val repo: Repository) 
             .setContentIntent(open)
             .setAutoCancel(true)
             .build()
-        manager.notify(NOTIFICATION_ID, notification)
+        manager.notify(id, notification)
     }
 
     companion object {
         private const val CHANNEL_ID = "budget_alerts"
         private const val NOTIFICATION_ID = 1001
+        private const val CAT_NOTIFICATION_BASE = 20_000
 
         /** 이 앱이 폰 알림을 띄울 수 있는지 (안드로이드 13부터는 권한이 필요하다). */
         fun canNotify(context: Context): Boolean {

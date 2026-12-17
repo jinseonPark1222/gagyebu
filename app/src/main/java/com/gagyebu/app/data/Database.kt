@@ -127,6 +127,9 @@ interface MerchantRuleDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun put(rule: MerchantRule)
 
+    @Query("DELETE FROM merchant_rules WHERE `key` = :key")
+    suspend fun delete(key: String)
+
     @Query("SELECT * FROM merchant_rules")
     suspend fun all(): List<MerchantRule>
 

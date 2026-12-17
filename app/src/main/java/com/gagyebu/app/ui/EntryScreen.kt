@@ -105,11 +105,15 @@ class EntryViewModel(app: Application, handle: SavedStateHandle) : AndroidViewMo
     private val repo = app.repo
     private val id: Long = handle.get<Long>("id") ?: -1L
     private val pendingArg: Long = handle.get<Long>("pendingId") ?: -1L
+    /** 홈 달력에서 '+ 입력'으로 들어오면 그 날짜 */
+    private val dateArg: LocalDate? = handle.get<String>("date")
+        ?.takeIf { it.isNotBlank() }
+        ?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
 
     /** + 버튼으로 새로 입력하는지 (저장된 내역이나 대기함 결제를 연 게 아닌지) */
     val isNew: Boolean = id <= 0 && pendingArg <= 0
 
-    private val _state = MutableStateFlow(EntryState(loaded = isNew))
+    private val _state = MutableStateFlow(EntryState(loaded = isNew, date = dateArg ?: LocalDate.now()))
     val state: StateFlow<EntryState> = _state
 
     val categories: StateFlow<List<Category>> =
@@ -205,9 +209,12 @@ class EntryViewModel(app: Application, handle: SavedStateHandle) : AndroidViewMo
     }
 
     fun delete(onDone: () -> Unit) {
-        val target = _state.value.editingId ?: return
+        val st = _state.value
+        val target = st.editingId ?: return
         viewModelScope.launch {
-            repo.deleteItem(target)
+            val undo = repo.deleteItem(target)
+            val name = st.merchant.ifBlank { "내역" }
+            repo.offerUndo("$name 내역을 지웠어요", undo)
             onDone()
         }
     }
@@ -455,7 +462,7 @@ fun EntryScreen(onClose: () -> Unit, onEditCategories: () -> Unit, vm: EntryView
         AlertDialog(
             onDismissRequest = { confirmDelete = false },
             title = { Text("이 내역을 지울까요?") },
-            text = { Text("지운 내역은 되돌릴 수 없어요.") },
+            text = { Text("지운 뒤 5초 동안 화면 아래 '되돌리기'로 살릴 수 있어요.") },
             confirmButton = {
                 TextButton(onClick = { confirmDelete = false; vm.delete(onClose) }) { Text("지우기", color = Palette.Orange) }
             },
@@ -487,7 +494,7 @@ private fun Keypad(onKey: (String) -> Unit, onDone: () -> Unit) {
         Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp))
-            .background(Color.White)
+            .background(Palette.Card)
             .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 16.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {

@@ -2,4 +2,8 @@
 <resources>
     <string name="app_name">가계부</string>
     <string name="listener_name">가계부 결제 알림 읽기</string>
+    <string name="widget_name">가계부 남은 생활비</string>
+    <string name="widget_desc">이번 달 남은 생활비와 대기함 결제 수를 보여줘요</string>
+    <string name="widget_left">남은 생활비</string>
+    <string name="widget_add">+ 입력</string>
 </resources>
