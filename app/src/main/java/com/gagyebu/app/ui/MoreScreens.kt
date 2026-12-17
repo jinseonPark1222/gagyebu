@@ -28,6 +28,9 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -487,10 +490,16 @@ private fun CategoryEditor(
     var name by remember(target.id) { mutableStateOf(target.name) }
     var emoji by remember(target.id) { mutableStateOf(target.emoji) }
     var subName by remember { mutableStateOf("") }
+    var customEmoji by remember(target.id) { mutableStateOf("") }
     var confirmArchive by remember { mutableStateOf(false) }
 
     Column(
-        Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 24.dp).navigationBarsPadding()
+        Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp)
+            .padding(bottom = 24.dp)
+            .navigationBarsPadding()
             .imePadding(),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
@@ -529,8 +538,11 @@ private fun CategoryEditor(
             }
         }
         OutlinedTextField(
-            value = "",
-            onValueChange = { typed -> if (typed.isNotBlank()) emoji = typed.trim() },
+            value = customEmoji,
+            onValueChange = { typed ->
+                customEmoji = typed.take(8)
+                firstGrapheme(typed.trim())?.let { emoji = it }
+            },
             label = { Text("목록에 없으면 키보드 이모지로 입력") },
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
@@ -550,6 +562,10 @@ private fun CategoryEditor(
                     onValueChange = { subName = it.take(10) },
                     label = { Text("소분류 이름 (예: 배달)") },
                     singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = {
+                        if (subName.isNotBlank()) { onAddSub(subName.trim()); subName = "" }
+                    }),
                     modifier = Modifier.weight(1f),
                 )
                 Spacer(Modifier.width(8.dp))
@@ -582,6 +598,15 @@ private fun CategoryEditor(
             dismissButton = { TextButton(onClick = { confirmArchive = false }) { Text("취소") } },
         )
     }
+}
+
+/** 글자 하나(이모지는 여러 코드로 된 것도 한 덩어리)만 꺼낸다 */
+private fun firstGrapheme(s: String): String? {
+    if (s.isEmpty()) return null
+    val it = java.text.BreakIterator.getCharacterInstance()
+    it.setText(s)
+    val end = it.next()
+    return if (end == java.text.BreakIterator.DONE) s else s.substring(0, end)
 }
 
 // ======================= 알림 읽을 앱 =======================

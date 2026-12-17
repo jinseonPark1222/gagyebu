@@ -190,11 +190,11 @@ class BrandCategoriesTest {
     }
 
     @Test fun similarNamesStayApart() {
-        assertEquals("생활", BrandCategories.guess("이마트24 역삼점"))
+        assertEquals("생활>편의점", BrandCategories.guess("이마트24 역삼점"))
         assertEquals("식비>장보기", BrandCategories.guess("이마트 동탄점"))
-        assertEquals("교통", BrandCategories.guess("KTX 서울역"))
-        assertEquals("주거·통신", BrandCategories.guess("KT 통신요금"))
-        assertEquals("생활", BrandCategories.guess("CU강남역점"))
+        assertEquals("교통>대중교통", BrandCategories.guess("KTX 서울역"))
+        assertEquals("주거·통신>통신", BrandCategories.guess("KT 통신요금"))
+        assertEquals("생활>편의점", BrandCategories.guess("CU강남역점"))
         assertNull(BrandCategories.guess("CUCKOO"))
         assertNull(BrandCategories.guess("카카오페이"))
     }

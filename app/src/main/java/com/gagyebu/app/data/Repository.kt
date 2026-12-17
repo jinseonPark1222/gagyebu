@@ -30,6 +30,11 @@ import java.time.ZoneId
 class Prefs(context: Context) {
     private val sp = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
 
+    /** 기본 소분류를 한 번 넣었는지 */
+    var subsV2Done: Boolean
+        get() = sp.getBoolean("subs_v2_done", false)
+        set(v) = sp.edit { putBoolean("subs_v2_done", v) }
+
     private val _budget = MutableStateFlow(sp.getLong("monthly_budget", 0L))
     val budget: StateFlow<Long> = _budget
 
@@ -699,5 +704,34 @@ class Repository(private val db: AppDatabase, val prefs: Prefs) {
         add("용돈", "💵", Kind.INCOME)
         add("월급", "💼", Kind.INCOME)
         add("기타 수입", "🏦", Kind.INCOME)
+    }
+
+    /**
+     * 기본 소분류 (12/17 추가: 미용·쇼핑·편의점·여행·교육 등).
+     * 새로 깐 폰과 이미 쓰던 폰 모두 한 번만 넣는다. 같은 이름이 이미 있으면 건너뛰고,
+     * 넣은 뒤 사용자가 지운 것은 다시 넣지 않는다 (한 번만 실행).
+     */
+    suspend fun ensureDefaultSubs() {
+        if (prefs.subsV2Done) return
+        val all = db.categories().all()
+        for ((parentName, subs) in DEFAULT_SUBS) {
+            val parent = all.firstOrNull { it.parentId == null && it.kind == Kind.EXPENSE && it.name == parentName && !it.archived } ?: continue
+            for ((name, emoji) in subs) {
+                if (all.any { it.parentId == parent.id && it.name == name }) continue
+                addCategory(name, emoji, Kind.EXPENSE, parent.id)
+            }
+        }
+        prefs.subsV2Done = true
+    }
+
+    companion object {
+        val DEFAULT_SUBS = listOf(
+            "생활" to listOf("생활용품" to "🧴", "쇼핑" to "🛍️", "미용" to "💇", "편의점" to "🏪", "반려동물" to "🐶"),
+            "교통" to listOf("대중교통" to "🚇", "택시" to "🚕", "차량" to "🚗"),
+            "취미" to listOf("문화" to "🎬", "여행" to "✈️", "운동" to "🏋️", "게임" to "🕹️"),
+            "의료" to listOf("병원" to "🏥", "약국" to "💊"),
+            "주거·통신" to listOf("통신" to "📱", "공과금" to "💡"),
+            "기타" to listOf("교육" to "🎓", "경조사" to "💐"),
+        )
     }
 }

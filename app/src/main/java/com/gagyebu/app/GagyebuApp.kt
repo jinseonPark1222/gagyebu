@@ -23,6 +23,7 @@ class GagyebuApp : Application() {
         appScope.launch {
             repo.ensureSeeded()
             runCatching { repo.ensureSavingsCategory() }
+            runCatching { repo.ensureDefaultSubs() }
             runCatching { repo.runFixedItems() }
         }
 
