@@ -32,6 +32,14 @@ data class PatchNote(val version: String, val date: String, val items: List<Stri
  */
 val PATCH_NOTES = listOf(
     PatchNote(
+        "0.5.2", "12/17",
+        listOf(
+            "통계에서 카테고리를 누르면 그 안의 소분류별 도넛으로 나눠 보여요 (내역은 '내역 전체'로)",
+            "'이 기간' → '이번 달' (지난달을 보면 '11월'처럼)",
+            "달력에서 많이 쓴 날 색을 더 진하게",
+        ),
+    ),
+    PatchNote(
         "0.5.1", "12/17",
         listOf(
             "카드별 지출·예산: 결제 알림의 카드 끝자리로 카드가 자동으로 생겨요",

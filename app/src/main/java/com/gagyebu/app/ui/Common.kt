@@ -255,6 +255,10 @@ fun num(n: Long): String = numberFormat.format(n)
 /** 막대 그래프 위 짧은 금액: 787,700 -> "79만" */
 fun manwon(n: Long): String = if (n < 10_000) num(n) else "${(n + 5_000) / 10_000}만"
 
+/** 기간 이름: 지금 기간이면 '이번 달', 아니면 '11월' (시작일이 1일이 아니어도 시작하는 달 이름) */
+fun monthName(ym: java.time.YearMonth, isCurrent: Boolean): String =
+    if (isCurrent) "이번 달" else if (ym.year != java.time.LocalDate.now().year) "${ym.year}년 ${ym.monthValue}월" else "${ym.monthValue}월"
+
 /** 달력 칸에 들어갈 짧은 금액: 8,500 / 1.2만 / 120만 */
 fun shortWon(n: Long): String = when {
     n < 10_000 -> num(n)

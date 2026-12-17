@@ -27,6 +27,10 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.material3.TextButton
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -92,6 +96,8 @@ data class StatsState(
     val monthExpense: Long = 0,
     val catBudgets: List<CatBudgetRow> = emptyList(),
     val cardRows: List<CardSpendRow> = emptyList(),
+    /** 대분류를 눌렀을 때 보여줄 소분류별 조각 (대분류 id -> 조각들) */
+    val subSlices: Map<Long, List<Slice>> = emptyMap(),
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -129,6 +135,28 @@ class StatsViewModel(app: Application) : AndroidViewModel(app) {
                     Palette.Chart[i % Palette.Chart.size], catId ?: FILTER_UNCATEGORIZED,
                 )
             } + if (restSum > 0) listOf(Slice("그 밖", "📦", restSum, restSum.toFloat() / total, Palette.ChartOther)) else emptyList()
+
+            // 대분류 안의 소분류별 합계 (소분류를 안 고른 내역은 '소분류 안 고름')
+            val subSlices = byTop.mapNotNull { (topId, _) -> topId }.associateWith { topId ->
+                val inTop = thisMonth.filter { lookup.top(it.categoryId)?.id == topId }
+                val subs = inTop.groupBy { it.categoryId ?: topId }
+                    .mapValues { (_, list) -> list.sumOf { it.amount } }
+                    .filterValues { it > 0 }
+                    .toList()
+                    .sortedByDescending { it.second }
+                val sum = subs.sumOf { it.second }
+                subs.mapIndexed { i, (id, v) ->
+                    val c = lookup[id]
+                    val direct = id == topId
+                    Slice(
+                        if (direct) "소분류 안 고름" else c?.name ?: "?",
+                        if (direct) "▫️" else c?.emoji ?: "❔",
+                        v, v.toFloat() / sum,
+                        if (direct) Palette.ChartOther else Palette.Chart[i % Palette.Chart.size],
+                        id,
+                    )
+                }
+            }
 
             val bars = (5 downTo 0).map { back ->
                 val m = ym.minusMonths(back.toLong())
@@ -168,6 +196,7 @@ class StatsViewModel(app: Application) : AndroidViewModel(app) {
                 monthExpense = monthAll.filter { it.kind == Kind.EXPENSE && it.categoryId !in saving }.sumOf { it.amount },
                 catBudgets = catRows,
                 cardRows = cardRows,
+                subSlices = subSlices,
             )
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), StatsState())
@@ -189,6 +218,8 @@ fun StatsScreen(
     val s by vm.state.collectAsStateWithLifecycle()
     val style by vm.chartStyle.collectAsStateWithLifecycle()
     val isIncome = s.kind == Kind.INCOME
+    // 소분류 그래프로 들어간 대분류 (달·지출/수입을 바꾸면 처음으로)
+    var drill by rememberSaveable(s.month, s.kind) { mutableStateOf<Long?>(null) }
     val word = if (isIncome) "수입" else "지출"
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
@@ -212,30 +243,66 @@ fun StatsScreen(
         )
         Spacer(Modifier.height(12.dp))
 
+        // 대분류를 누르면 그 안의 소분류별 그래프로 들어간다 (소분류가 없는 카테고리는 바로 내역)
+        val drillSlices = drill?.let { s.subSlices[it] }
+        val drillCat = drill?.let { id -> s.slices.firstOrNull { it.catId == id } }
+        val pickTop: (Long) -> Unit = { id ->
+            if (s.subSlices.containsKey(id)) drill = id else onOpenHistory(id, s.month)
+        }
         WhiteCard(Modifier.padding(horizontal = 16.dp), padding = 16.dp) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("카테고리별 $word", fontSize = 16.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                if (drillSlices != null && drillCat != null) {
+                    Row(
+                        Modifier.weight(1f).clip(RoundedCornerShape(8.dp)).clickable { drill = null }.padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(AppIcons.Left, contentDescription = "전체 카테고리로", tint = Palette.Sub, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("${drillCat.emoji} ${drillCat.label} 안에서", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                    }
+                } else {
+                    Text("카테고리별 $word", fontSize = 16.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                }
                 ChartStyleSelector(style, vm::setChartStyle)
             }
-            if (s.total > 0 && style != ChartStyle.DONUT) {
+            val slices = drillSlices ?: s.slices
+            val total = if (drillSlices != null) drillSlices.sumOf { it.amount } else s.total
+            val onPick: (Long) -> Unit = if (drillSlices != null) ({ onOpenHistory(it, s.month) }) else pickTop
+            if (total > 0 && style != ChartStyle.DONUT) {
                 Spacer(Modifier.height(4.dp))
-                Text("총 $word ${won(s.total)}", fontSize = 13.sp, color = Palette.Muted)
+                Text("총 ${won(total)}", fontSize = 13.sp, color = Palette.Muted)
             }
             Spacer(Modifier.height(12.dp))
-            if (s.total <= 0) {
+            if (total <= 0) {
                 Text("이 달에 저장한 ${word}이 아직 없어요.", fontSize = 13.sp, color = Palette.Muted)
             } else if (style == ChartStyle.BAR) {
-                CategoryBars(s.slices) { onOpenHistory(it, s.month) }
+                CategoryBars(slices, onPick)
             } else {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    PieChart(s.slices, s.total, donut = style != ChartStyle.PIE, centerLabel = "총 $word")
+                    PieChart(slices, total, donut = style != ChartStyle.PIE, centerLabel = if (drillCat != null && drillSlices != null) drillCat.label else "총 $word")
                     Spacer(Modifier.width(14.dp))
-                    Legend(s.slices, Modifier.weight(1f)) { onOpenHistory(it, s.month) }
+                    Legend(slices, Modifier.weight(1f), onPick)
                 }
             }
-            if (s.total > 0) {
+            if (total > 0) {
                 Spacer(Modifier.height(10.dp))
-                Text("카테고리를 누르면 그 내역만 볼 수 있어요", fontSize = 12.sp, color = Palette.Muted)
+                if (drillSlices != null && drill != null) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        val noSubs = slices.size == 1 && slices[0].catId == drill
+                        Text(
+                            if (noSubs) "소분류로 나눈 내역이 없어요 · 카테고리 편집에서 소분류를 만들 수 있어요" else "소분류를 누르면 그 내역만 보여요",
+                            fontSize = 12.sp,
+                            color = Palette.Muted,
+                            modifier = Modifier.weight(1f),
+                        )
+                        val id = drill ?: 0L
+                        TextButton(onClick = { onOpenHistory(id, s.month) }) {
+                            Text("${drillCat?.label ?: ""} 내역 전체", fontSize = 13.sp, color = Palette.Teal, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                } else {
+                    Text("카테고리를 누르면 그 안의 소분류별로 나눠 보여요", fontSize = 12.sp, color = Palette.Muted)
+                }
             }
         }
 

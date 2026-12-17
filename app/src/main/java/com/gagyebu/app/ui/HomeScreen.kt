@@ -442,7 +442,7 @@ private fun BudgetStrip(s: HomeState, onSetBudget: () -> Unit) {
         if (s.budget <= 0) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text(if (s.isCurrent) "이번 달 쓴 돈" else "이 기간 쓴 돈", fontSize = 12.sp, color = Palette.Muted)
+                    Text("${monthName(s.period, s.isCurrent)} 쓴 돈", fontSize = 12.sp, color = Palette.Muted)
                     Text(won(s.spent), fontSize = 24.sp, fontWeight = FontWeight.Bold)
                 }
                 Button(
@@ -461,7 +461,7 @@ private fun BudgetStrip(s: HomeState, onSetBudget: () -> Unit) {
             Column(Modifier.weight(1f)) {
                 Text(
                     when {
-                        !s.isCurrent -> "이 기간 쓴 돈"
+                        !s.isCurrent -> "${monthName(s.period, false)} 쓴 돈"
                         over -> "예산을 넘었어요"
                         else -> "남은 생활비"
                     },
@@ -550,11 +550,11 @@ private fun CalendarCard(s: HomeState, onSelect: (LocalDate) -> Unit, onSwipe: (
         if (s.tintBase > 0) {
             Spacer(Modifier.height(8.dp))
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 4.dp)) {
-                Box(Modifier.size(12.dp).clip(RoundedCornerShape(3.dp)).background(tint.copy(alpha = 0.18f)))
+                Box(Modifier.size(12.dp).clip(RoundedCornerShape(3.dp)).background(tint.copy(alpha = 0.30f)))
                 Spacer(Modifier.width(4.dp))
                 Text("하루 예산 ${won(s.tintBase / 100 * 100)}보다 많이", fontSize = 11.sp, color = Palette.Muted)
                 Spacer(Modifier.width(10.dp))
-                Box(Modifier.size(12.dp).clip(RoundedCornerShape(3.dp)).background(tint.copy(alpha = 0.38f)))
+                Box(Modifier.size(12.dp).clip(RoundedCornerShape(3.dp)).background(tint.copy(alpha = 0.58f)))
                 Spacer(Modifier.width(4.dp))
                 Text("2배 넘게", fontSize = 11.sp, color = Palette.Muted)
             }
@@ -574,8 +574,8 @@ private fun DayCellView(
 ) {
     val shape = RoundedCornerShape(10.dp)
     val bg = when {
-        c.tint == 2 -> tint.copy(alpha = 0.38f)
-        c.tint == 1 -> tint.copy(alpha = 0.18f)
+        c.tint == 2 -> tint.copy(alpha = 0.58f)
+        c.tint == 1 -> tint.copy(alpha = 0.30f)
         selected -> Palette.TealSoft
         else -> Color.Transparent
     }
@@ -630,7 +630,7 @@ private fun AmountLine(text: String, color: Color, size: Int) {
 @Composable
 private fun PeriodTotals(s: HomeState) {
     Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
-        Text("이 기간", fontSize = 13.sp, color = Palette.Muted, modifier = Modifier.weight(1f))
+        Text(monthName(s.period, s.isCurrent), fontSize = 13.sp, color = Palette.Muted, modifier = Modifier.weight(1f))
         Text("지출 ${won(s.spent)}", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
         if (s.income > 0) {
             Text("  ·  수입 +${won(s.income)}", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Palette.Blue)

@@ -265,7 +265,7 @@ fun HistoryList(
         }
         item(key = "scope") {
             SmallSegment(
-                options = listOf("이 기간", "전체 기간"),
+                options = listOf(monthName(s.period, s.isCurrent), "전체 기간"),
                 selected = if (s.allTime) 1 else 0,
                 onSelect = { vm.setAllTime(it == 1) },
             )
@@ -306,7 +306,7 @@ fun HistoryList(
             item(key = "empty") {
                 WhiteCard {
                     Text(
-                        if (s.query.isNotBlank() || s.catFilter != null) "조건에 맞는 내역이 없어요" else "이 기간에 저장한 내역이 없어요",
+                        if (s.query.isNotBlank() || s.catFilter != null) "조건에 맞는 내역이 없어요" else "${monthName(s.period, s.isCurrent)}에 저장한 내역이 없어요",
                         color = Palette.Muted,
                         fontSize = 14.sp,
                     )
