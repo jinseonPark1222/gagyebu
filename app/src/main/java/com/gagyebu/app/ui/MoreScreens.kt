@@ -167,6 +167,8 @@ fun MoreScreen(
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         ScreenTitle("더보기")
+        GoogleBackupCard()
+        Spacer(Modifier.height(12.dp))
         WhiteCard(Modifier.padding(horizontal = 16.dp), padding = 4.dp) {
             MenuRow("한 달 예산", if (budget > 0) won(budget) else "정하지 않음") { showBudget = true }
             MenuRow("한 달 시작일", if (startDay == 1) "매달 1일" else "매달 ${startDay}일") { showStartDay = true }
@@ -270,7 +272,7 @@ fun MoreScreen(
         }
         Spacer(Modifier.height(12.dp))
         WhiteCard(Modifier.padding(horizontal = 16.dp), padding = 4.dp) {
-            MenuRow("백업 파일 만들기", "폰 바꿀 때") { backupLauncher.launch("가계부_백업_$stamp.json") }
+            MenuRow("백업 파일 만들기", "파일로 직접 보관") { backupLauncher.launch("가계부_백업_$stamp.json") }
             MenuRow("백업에서 되돌리기", "파일 고르기") { restoreLauncher.launch(arrayOf("application/json", "application/octet-stream", "text/plain")) }
             MenuRow("엑셀로 내보내기", "CSV 파일") { csvLauncher.launch("가계부_$stamp.csv") }
         }
@@ -280,7 +282,7 @@ fun MoreScreen(
         }
         Spacer(Modifier.height(12.dp))
         Text(
-            "버전 ${BuildConfig.VERSION_NAME} · 저장한 내역은 이 폰 안에만 있어요. 폰을 바꿀 땐 백업 파일을 옮겨 주세요.",
+            "버전 ${BuildConfig.VERSION_NAME} · 내역은 이 폰에 저장되고, 구글 계정을 연결하면 내 구글 드라이브에도 백업돼요.",
             fontSize = 12.sp,
             color = Palette.Muted,
             modifier = Modifier.padding(horizontal = 20.dp),

@@ -32,6 +32,14 @@ data class PatchNote(val version: String, val date: String, val items: List<Stri
  */
 val PATCH_NOTES = listOf(
     PatchNote(
+        "0.6.0", "12/18",
+        listOf(
+            "구글 계정 연결: 내 구글 드라이브에 자동 백업 (폰을 바꾸거나 앱을 지워도 그대로)",
+            "새 폰에서 연결하면 드라이브 백업을 불러올지 물어봐요",
+            "백업은 드라이브의 앱 전용 숨은 공간에만 저장돼요",
+        ),
+    ),
+    PatchNote(
         "0.5.2", "12/17",
         listOf(
             "통계에서 카테고리를 누르면 그 안의 소분류별 도넛으로 나눠 보여요 (내역은 '내역 전체'로)",

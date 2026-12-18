@@ -12,6 +12,9 @@
         </intent>
     </queries>
 
+    <!-- 구글 드라이브 백업 -->
+    <uses-permission android:name="android.permission.INTERNET" />
+
     <application
         android:name=".GagyebuApp"
         android:allowBackup="false"
