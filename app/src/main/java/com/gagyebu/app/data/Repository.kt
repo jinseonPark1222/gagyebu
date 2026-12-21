@@ -205,6 +205,14 @@ class Prefs(context: Context) {
         get() = sp.getString("seen_version", null)
         set(v) = sp.edit { putString("seen_version", v) }
 
+    /** 홈 예산 카드 보기: total(남은 생활비) / card(카드별 사용률) */
+    private val _homeBudgetView = MutableStateFlow(sp.getString("home_budget_view", "total") ?: "total")
+    val homeBudgetView: StateFlow<String> = _homeBudgetView
+    fun setHomeBudgetView(v: String) {
+        sp.edit { putString("home_budget_view", v) }
+        _homeBudgetView.value = v
+    }
+
     // ----- 카드 (0.5.1) -----
 
     private val _cards = MutableStateFlow(ExtrasJson.cardsFromJson(sp.getString("pay_cards", null)))

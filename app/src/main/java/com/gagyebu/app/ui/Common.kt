@@ -406,12 +406,18 @@ fun ScreenTitle(text: String, modifier: Modifier = Modifier, trailing: @Composab
 
 /** 한 달 예산 입력 창. */
 @Composable
-fun BudgetDialog(current: Long, onSave: (Long) -> Unit, onDismiss: () -> Unit) {
+fun BudgetDialog(
+    current: Long,
+    onSave: (Long) -> Unit,
+    onDismiss: () -> Unit,
+    title: String = "한 달 생활비 예산",
+    note: String? = null,
+) {
     var text by remember { mutableStateOf(if (current > 0) current.toString() else "") }
     val value = text.filter { it.isDigit() }.take(12).toLongOrNull() ?: 0L
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("한 달 생활비 예산") },
+        title = { Text(title) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
@@ -423,6 +429,7 @@ fun BudgetDialog(current: Long, onSave: (Long) -> Unit, onDismiss: () -> Unit) {
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Text(if (value > 0) won(value) else "예: 1200000", color = Palette.Muted, fontSize = 13.sp)
+                if (note != null) Text(note, color = Palette.Muted, fontSize = 12.sp)
             }
         },
         confirmButton = { TextButton(onClick = { onSave(value) }) { Text("저장") } },

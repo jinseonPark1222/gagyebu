@@ -45,6 +45,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.coerceAtLeast
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.AndroidViewModel
@@ -83,6 +84,9 @@ data class ItemRow(
     val isIncome: Boolean,
     val date: LocalDate,
 )
+
+/** 홈 예산 카드의 카드별 한 줄: 예산이 있으면 예산 대비, 없으면 이번 달 지출 중 비중 */
+data class HomeCardRow(val id: Long, val name: String, val spent: Long, val budget: Long, val share: Float)
 
 /** 아직 대기함에 올라오지 않은 고정 항목 (달력에 '예정'으로 보임) */
 data class PlannedFixed(val name: String, val amount: Long, val isIncome: Boolean, val emoji: String)
@@ -124,6 +128,10 @@ data class HomeState(
     val tintColor: String = "orange",
     /** 넓은 화면에서 달력·목록 자리 바꿈 */
     val swap: Boolean = false,
+    /** 이번 기간 카드별 사용 (많이 쓴 순) */
+    val cardRows: List<HomeCardRow> = emptyList(),
+    /** 오늘선: 기간 중 오늘까지 지난 날짜 비율(%). 지난 달이면 100 */
+    val todayPercent: Int = 100,
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -147,6 +155,7 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
         val cats: List<Category>,
         val pending: Int,
         val cards: Map<Long, String>,
+        val cardList: List<com.gagyebu.app.data.PayCard>,
     )
 
     private val settings = combine(
@@ -155,7 +164,7 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
 
     private val data = combine(period, repo.prefs.monthStartDay) { ym, sd -> ym to sd }.flatMapLatest { (ym, sd) ->
         combine(repo.monthItems(ym, sd), repo.categories, repo.pendingCount, repo.prefs.cards) { items, cats, pend, cards ->
-            Data(ym, sd, items, cats, pend, cards.associate { it.id to it.name })
+            Data(ym, sd, items, cats, pend, cards.associate { it.id to it.name }, cards)
         }
     }
 
@@ -202,6 +211,18 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
             }
         }.toList()
 
+        // 카드별 사용: 이번 기간에 쓴 카드 + 예산을 정한 카드
+        val spendItems = d.items.filter { it.kind == Kind.EXPENSE && it.categoryId !in saving }
+        val totalSpend = spendItems.sumOf { it.amount }.coerceAtLeast(1L)
+        val byCard = spendItems.filter { it.cardId != null }.groupBy { it.cardId!! }.mapValues { (_, v) -> v.sumOf { it.amount } }
+        val cardRows = d.cardList
+            .filter { !it.archived && ((byCard[it.id] ?: 0L) > 0 || it.budget > 0) }
+            .map { c ->
+                val sp = byCard[c.id] ?: 0L
+                HomeCardRow(c.id, c.name, sp, c.budget, sp.toFloat() / totalSpend)
+            }
+            .sortedByDescending { it.spent }
+
         val day = sel?.takeIf { !it.isBefore(first) && !it.isAfter(last) }
         val dayItems = day?.let { byDate[it] }.orEmpty().sortedByDescending { it.occurredAt }
         val hhmm = DateTimeFormatter.ofPattern("HH:mm")
@@ -211,6 +232,8 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
             periodLabel = Periods.label(d.ym, d.sd),
             isCurrent = d.ym >= repo.currentPeriod(),
             daysLeft = Periods.daysLeft(today, d.ym, d.sd),
+            todayPercent = if (today.isBefore(first)) 0 else if (today.isAfter(last)) 100
+                else ((ChronoUnit.DAYS.between(first, today) + 1) * 100 / periodDays).toInt(),
             budget = st.budget,
             spent = spendOf(d.items),
             saved = d.items.filter { it.kind == Kind.EXPENSE && it.categoryId in saving }.sumOf { it.amount },
@@ -227,6 +250,7 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
             tintBase = base,
             tintColor = st.tintColor,
             swap = st.swap,
+            cardRows = cardRows,
         )
     }
 
@@ -435,16 +459,56 @@ private fun HomeHeader(s: HomeState, vm: HomeViewModel, wide: Boolean, onOpenHis
     }
 }
 
-/** 작은 예산 줄: 남은 생활비 · 하루 권장 · 막대 · 예산 중 % */
+/**
+ * 예산 카드 (0.6.1, 시안 E): 남은 생활비 + 하루 권장, 큰 바 안에 'N% 사용'·'예산',
+ * 바 위 세로선 = 오늘선(기간 중 오늘까지 지난 날짜 비율). 아래 한 줄로 오늘선과 비교.
+ * 오른쪽 위 '카드별' 버튼으로 카드별 사용률 보기와 바꾼다 (고른 보기는 기억).
+ */
 @Composable
 private fun BudgetStrip(s: HomeState, onSetBudget: () -> Unit) {
+    val prefs = LocalContext.current.repo.prefs
+    val view by prefs.homeBudgetView.collectAsStateWithLifecycle()
+    val cardMode = view == "card"
+    val left = s.budget - s.spent
+    val percent = if (s.budget > 0) BudgetMath.usedPercent(s.spent, s.budget) else 0
+    val over = s.budget > 0 && left < 0
+
     WhiteCard(padding = 16.dp) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                when {
+                    cardMode -> "${monthName(s.period, s.isCurrent)} 카드별 사용"
+                    s.budget <= 0 || !s.isCurrent -> "${monthName(s.period, s.isCurrent)} 쓴 돈"
+                    over -> "예산을 넘었어요"
+                    else -> "남은 생활비"
+                },
+                fontSize = 12.sp,
+                color = if (!cardMode && over && s.isCurrent) Palette.Orange else Palette.Muted,
+                modifier = Modifier.weight(1f),
+            )
+            ViewToggle(cardMode) { prefs.setHomeBudgetView(if (it) "card" else "total") }
+        }
+        Spacer(Modifier.height(4.dp))
+
+        if (cardMode) {
+            CardUsageRows(s.cardRows)
+            val limited = s.cardRows.filter { it.budget > 0 }
+            if (limited.isNotEmpty()) {
+                val lim = limited.sumOf { it.budget }
+                val used = limited.sumOf { it.spent }
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "카드 한도 합계 ${won(lim)} 중 ${BudgetMath.usedPercent(used, lim)}%",
+                    fontSize = 12.sp,
+                    color = if (used > lim) Palette.Orange else Palette.Muted,
+                )
+            }
+            return@WhiteCard
+        }
+
         if (s.budget <= 0) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("${monthName(s.period, s.isCurrent)} 쓴 돈", fontSize = 12.sp, color = Palette.Muted)
-                    Text(won(s.spent), fontSize = 24.sp, fontWeight = FontWeight.Bold)
-                }
+                Text(won(s.spent), fontSize = 24.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                 Button(
                     onClick = onSetBudget,
                     shape = RoundedCornerShape(12.dp),
@@ -453,32 +517,20 @@ private fun BudgetStrip(s: HomeState, onSetBudget: () -> Unit) {
             }
             return@WhiteCard
         }
-        val left = s.budget - s.spent
-        val percent = BudgetMath.usedPercent(s.spent, s.budget)
-        val over = left < 0
+
         val accent = if (over) Palette.Orange else Palette.Teal
         Row(verticalAlignment = Alignment.Bottom) {
-            Column(Modifier.weight(1f)) {
-                Text(
-                    when {
-                        !s.isCurrent -> "${monthName(s.period, false)} 쓴 돈"
-                        over -> "예산을 넘었어요"
-                        else -> "남은 생활비"
-                    },
-                    fontSize = 12.sp,
-                    color = if (over && s.isCurrent) Palette.Orange else Palette.Muted,
-                )
-                Text(
-                    when {
-                        !s.isCurrent -> won(s.spent)
-                        over -> "−" + won(-left)
-                        else -> won(left)
-                    },
-                    fontSize = 26.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = if (over && s.isCurrent) Palette.Orange else Palette.Ink,
-                )
-            }
+            Text(
+                when {
+                    !s.isCurrent -> won(s.spent)
+                    over -> "−" + won(-left)
+                    else -> won(left)
+                },
+                fontSize = 26.sp,
+                fontWeight = FontWeight.Bold,
+                color = if (over && s.isCurrent) Palette.Orange else Palette.Ink,
+                modifier = Modifier.weight(1f),
+            )
             if (s.isCurrent) {
                 Column(horizontalAlignment = Alignment.End) {
                     Text("하루 권장 · ${s.daysLeft}일 남음", fontSize = 12.sp, color = Palette.Muted)
@@ -486,26 +538,167 @@ private fun BudgetStrip(s: HomeState, onSetBudget: () -> Unit) {
                 }
             }
         }
-        Spacer(Modifier.height(10.dp))
-        Box(Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(50)).background(Palette.Track)) {
+        Spacer(Modifier.height(12.dp))
+
+        // 큰 바: 채운 부분 + 오늘선 + 안쪽 글씨. 누르면 예산 바꾸기
+        BoxWithConstraints(
+            Modifier
+                .fillMaxWidth()
+                .height(30.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(Palette.Track)
+                .clickable(onClick = onSetBudget),
+        ) {
+            val w = maxWidth
             Box(
                 Modifier
-                    .fillMaxWidth(percent.coerceIn(0, 100) / 100f)
                     .fillMaxHeight()
-                    .clip(RoundedCornerShape(50))
+                    .width(w * (percent.coerceIn(0, 100) / 100f))
+                    .clip(RoundedCornerShape(10.dp))
                     .background(accent)
             )
-        }
-        Spacer(Modifier.height(8.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (s.isCurrent) {
+                Box(
+                    Modifier
+                        .padding(start = (w * (s.todayPercent.coerceIn(0, 100) / 100f) - 1.dp).coerceAtLeast(0.dp), top = 3.dp, bottom = 3.dp)
+                        .width(2.dp)
+                        .fillMaxHeight()
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(Palette.Ink.copy(alpha = 0.55f))
+                )
+            }
             Text(
-                "예산 ${won(s.budget)} 중 $percent%",
-                fontSize = 12.sp,
-                color = Palette.Muted,
-                modifier = Modifier.weight(1f).clickable(onClick = onSetBudget),
+                "$percent% 사용",
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold,
+                color = if (percent >= 22) Color.White else Palette.Ink,
+                modifier = Modifier.align(Alignment.CenterStart).padding(start = 12.dp),
             )
-            if (s.saved > 0) Text("저축 ${won(s.saved)}", fontSize = 12.sp, color = Palette.TealDark, fontWeight = FontWeight.SemiBold)
+            Text(
+                "예산 ${shortWon(s.budget)}",
+                fontSize = 12.sp,
+                color = Palette.Sub,
+                modifier = Modifier.align(Alignment.CenterEnd).padding(end = 12.dp),
+            )
         }
+
+        // 아래 한 줄: 오늘선과 비교 + (저축한 달만) 저축
+        val diff = percent - s.todayPercent
+        if (s.isCurrent || s.saved > 0) {
+            Spacer(Modifier.height(7.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    when {
+                        !s.isCurrent -> ""
+                        diff > 0 -> "오늘선보다 빨리 쓰는 중 (+$diff%)"
+                        diff < 0 -> "오늘선보다 ${-diff}% 덜 썼어요 👍"
+                        else -> "오늘선과 딱 맞게 쓰고 있어요"
+                    },
+                    fontSize = 12.sp,
+                    color = if (diff > 0) Palette.Orange else Palette.TealDark,
+                    modifier = Modifier.weight(1f),
+                )
+                if (s.saved > 0) Text("저축 ${shortWon(s.saved)}", fontSize = 12.sp, color = Palette.TealDark, fontWeight = FontWeight.SemiBold)
+            }
+        }
+    }
+}
+
+/** 한 번 누를 때마다 전체 ↔ 카드로 바뀌는 작은 글씨 버튼. 글자는 '누르면 볼 화면' */
+@Composable
+private fun ViewToggle(cardMode: Boolean, onChange: (Boolean) -> Unit) {
+    Row(
+        Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .clickable { onChange(!cardMode) }
+            .padding(horizontal = 4.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(AppIcons.Swap, contentDescription = null, tint = Palette.Muted, modifier = Modifier.size(14.dp))
+        Spacer(Modifier.width(3.dp))
+        Text(if (cardMode) "전체" else "카드별", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Palette.Muted)
+    }
+}
+
+@Composable
+private fun UsageBar(percent: Int, color: Color, height: androidx.compose.ui.unit.Dp) {
+    Box(Modifier.fillMaxWidth().height(height).clip(RoundedCornerShape(50)).background(Palette.Track)) {
+        Box(
+            Modifier
+                .fillMaxWidth(percent.coerceIn(0, 100) / 100f)
+                .fillMaxHeight()
+                .clip(RoundedCornerShape(50))
+                .background(color)
+        )
+    }
+}
+
+/**
+ * 카드별 사용률: 카드 이름 · 막대 · %.
+ * 사용한도(카드 화면에서 정한 한 달 한도)가 있으면 한도 대비, 없으면 이번 달 지출 중 비중.
+ * 줄을 누르면 그 자리에서 한도를 정하거나 고칠 수 있다 (카드 화면과 같은 값).
+ */
+@Composable
+private fun CardUsageRows(rows: List<HomeCardRow>) {
+    val repo = LocalContext.current.repo
+    var editing by remember { mutableStateOf<HomeCardRow?>(null) }
+    if (rows.isEmpty()) {
+        Text(
+            "카드로 저장한 지출이 아직 없어요. 입력할 때 카드를 고르거나, 결제 알림으로 저장하면 여기에 보여요.",
+            fontSize = 13.sp,
+            color = Palette.Muted,
+            modifier = Modifier.padding(vertical = 6.dp),
+        )
+        return
+    }
+    val shown = rows.take(4)
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.padding(vertical = 2.dp)) {
+        shown.forEach { r ->
+            val hasBudget = r.budget > 0
+            val pct = if (hasBudget) BudgetMath.usedPercent(r.spent, r.budget) else (r.share * 100).toInt()
+            val over = hasBudget && r.spent > r.budget
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable { editing = r }
+                    .padding(vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.width(100.dp)) {
+                    Text(r.name, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        if (hasBudget) "${shortWon(r.spent)} / ${shortWon(r.budget)}" else "한도 정하기 ›",
+                        fontSize = 11.sp,
+                        color = if (over) Palette.Orange else if (hasBudget) Palette.Muted else Palette.TealDark,
+                        maxLines = 1,
+                    )
+                }
+                Box(Modifier.weight(1f)) {
+                    UsageBar(pct, if (over) Palette.Orange else if (hasBudget) Palette.Teal else Palette.Blue, 8.dp)
+                }
+                Spacer(Modifier.width(10.dp))
+                Column(horizontalAlignment = Alignment.End, modifier = Modifier.width(60.dp)) {
+                    Text("$pct%", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = if (over) Palette.Orange else Palette.Ink)
+                    Text(if (over) "한도 넘음" else if (hasBudget) "한도 대비" else "지출 비중", fontSize = 10.sp, color = if (over) Palette.Orange else Palette.Muted)
+                }
+            }
+        }
+        if (rows.size > shown.size) {
+            Text("외 ${rows.size - shown.size}장 · 더보기 → 카드에서 전부 볼 수 있어요", fontSize = 11.sp, color = Palette.Muted)
+        }
+    }
+    editing?.let { r ->
+        BudgetDialog(
+            current = r.budget,
+            title = "${r.name} 한 달 사용한도",
+            note = "0이나 빈칸으로 저장하면 한도를 없애요. 더보기 → 카드에서도 같은 값을 고칠 수 있어요.",
+            onSave = { v ->
+                repo.prefs.cards.value.firstOrNull { it.id == r.id }?.let { repo.saveCard(it.copy(budget = v)) }
+                editing = null
+            },
+            onDismiss = { editing = null },
+        )
     }
 }
 

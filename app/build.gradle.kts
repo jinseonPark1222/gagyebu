@@ -13,8 +13,8 @@ android {
         applicationId = "com.gagyebu.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 11
-        versionName = "0.6.0"
+        versionCode = 12
+        versionName = "0.6.1"
     }
 
     // 테스트용 서명 키를 고정해 둔다. 그래야 새로 빌드한 APK를 기존 앱 위에 덮어 설치할 수 있다.
