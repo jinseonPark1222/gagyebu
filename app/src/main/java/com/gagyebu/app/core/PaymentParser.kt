@@ -30,8 +30,9 @@ object PaymentParser {
     private val AMOUNT = Regex("""$NUM\s*원""")
     private val LABELED_AMOUNT = Regex("""(?:승인|결제|거래|이용|출금|입금|취소)?\s*금액\s*[:：]\s*$NUM\s*원""")
     private val LABELED_MERCHANT = Regex("""(?:가맹점명?|이용처|사용처|결제처|거래처)\s*[:：]\s*(.+)""")
-    private val LABELED_DATETIME = Regex("""일시\s*[:：]\s*(\d{1,2})/(\d{1,2})\s+(\d{1,2}):(\d{2})""")
-    private val ANY_DATETIME = Regex("""(\d{1,2})/(\d{1,2})\s+(\d{1,2}):(\d{2})""")
+    // "12/24 12:51" 과 "12.24 12:51"(신한 SOL 입출금 알림) 둘 다
+    private val LABELED_DATETIME = Regex("""일시\s*[:：]\s*(\d{1,2})[/.](\d{1,2})\s+(\d{1,2}):(\d{2})""")
+    private val ANY_DATETIME = Regex("""(\d{1,2})[/.](\d{1,2})\s+(\d{1,2}):(\d{2})""")
 
     /** "[신한체크승인]", "[신한체크승인취소]" 같은 머리말. */
     private val HEADER = Regex("""\[([^\]\n]*?)(승인취소|취소|승인|결제)]""")
@@ -46,6 +47,7 @@ object PaymentParser {
     private val AD_WORDS = listOf("(광고)", "[광고]", "쿠폰", "이벤트")
     private val IGNORE_BEFORE_AMOUNT = listOf("누적", "잔액", "한도", "가능")
     private val NOISE_WORDS = Regex("""(일시불|\d+개월|할부|사용|승인|결제|님)""")
+    private val MONEY_WORDS = Regex("""입출금|입금|출금|승인|결제|취소|사용""")
 
     /**
      * @param text 알림 본문 (제목과 본문을 줄바꿈으로 이어 붙인 것)
@@ -173,6 +175,18 @@ object PaymentParser {
             if (rest.isNotEmpty()) return rest
         }
 
+        // 1-2) 금액과 계좌가 한 줄에 있는 입출금 알림: "100원 박진선 입출금(4326)" -> "박진선"
+        for (line in lines) {
+            if (!AMOUNT.containsMatchIn(line) || !ACCOUNT.containsMatchIn(line)) continue
+            if (IGNORE_BEFORE_AMOUNT.any { it in line }) continue
+            val rest = line.replace(AMOUNT, " ")
+                .replace(ACCOUNT, " ")
+                .replace(MONEY_WORDS, " ")
+                .replace(NOISE_WORDS, " ")
+                .cleanMerchant()
+            if (rest.isNotEmpty() && !MASKED_NAME.matches(rest)) return rest
+        }
+
         // 2) 날짜 줄 다음에 오는 줄 중 금액·이름·누적 같은 것이 아닌 첫 줄.
         val dateIdx = lines.indexOfFirst { ANY_DATETIME.containsMatchIn(it) }
         val candidates = lines.withIndex().filter { (i, line) ->
@@ -182,6 +196,8 @@ object PaymentParser {
                 !MASKED_NAME.matches(line) &&
                 IGNORE_BEFORE_AMOUNT.none { it in line } &&
                 !(ISSUER_WORD.containsMatchIn(line) && KEYWORDS.any { it in line }) &&
+                // "입금", "출금 알림" 처럼 낱말뿐인 제목 줄은 가게 이름이 아니다
+                line.replace(MONEY_WORDS, "").replace(Regex("""알림|완료|안내"""), "").isNotBlank() &&
                 (dateIdx < 0 || i > dateIdx)
         }
         return candidates.firstOrNull()?.value?.cleanMerchant() ?: ""

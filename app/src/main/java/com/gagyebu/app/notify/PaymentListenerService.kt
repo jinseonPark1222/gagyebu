@@ -101,6 +101,12 @@ class PaymentListenerService : NotificationListenerService() {
         /** 앱 이름에 이런 낱말이 있으면 은행·카드·페이 앱으로 본다. */
         private val FINANCE_WORDS = listOf("은행", "뱅크", "뱅킹", "카드", "페이", "증권", "토스", "머니", "Bank", "Pay", "Card")
 
+        /**
+         * 이름에 '은행·카드' 같은 낱말이 없는 금융 앱 (대소문자 그대로 비교).
+         * 예) 신한 슈퍼SOL, 신한 SOL뱅크, 하나원큐, 새마을금고, 우체국, 신협, 저축은행
+         */
+        private val FINANCE_NAMES = listOf("SOL", "원큐", "신한", "농협", "새마을", "신협", "우체국", "저축", "금고")
+
         /** 이름만으로 알기 어려운 금융 앱 */
         private val FINANCE_PACKAGES = setOf(
             "com.kakaobank.channel",
@@ -111,7 +117,9 @@ class PaymentListenerService : NotificationListenerService() {
 
         fun isFinancialApp(pkg: String, label: String): Boolean {
             if (pkg in CHAT_APPS || "페이스북" in label) return false
-            return pkg in FINANCE_PACKAGES || FINANCE_WORDS.any { label.contains(it, ignoreCase = true) }
+            return pkg in FINANCE_PACKAGES ||
+                FINANCE_WORDS.any { label.contains(it, ignoreCase = true) } ||
+                FINANCE_NAMES.any { label.contains(it) }
         }
 
         private val KNOWN_LABELS = mapOf(

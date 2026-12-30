@@ -199,3 +199,80 @@ class BrandCategoriesTest {
         assertNull(BrandCategories.guess("카카오페이"))
     }
 }
+
+class InstallmentsTest {
+    @Test fun monthsFromNotification() {
+        assertEquals(3, Installments.monthsIn("[현대카드] 홍*동 300,000원 03개월 승인 쿠팡"))
+        assertEquals(6, Installments.monthsIn("삼성카드 승인 홍*동 120,000원 할부(06) 12/21 14:10 하이마트"))
+        assertEquals(12, Installments.monthsIn("KB국민카드1234승인 홍*동 1,200,000원 12개월 12/21 애플스토어"))
+        assertEquals(2, Installments.monthsIn("할부 2개월 50,000원"))
+        assertEquals(1, Installments.monthsIn("[신한체크승인] 홍*동(1234) 16,500원 일시불"))
+        assertEquals(1, Installments.monthsIn("신한카드 승인 10,000원 스타벅스"))
+    }
+
+    @Test fun splitKeepsTotal() {
+        val item = com.gagyebu.app.data.LedgerItem(kind = "EXPENSE", amount = 100_000, categoryId = null, merchant = "쿠팡", occurredAt = 0L)
+        val parts = Installments.split(item, 3, java.time.ZoneOffset.UTC)
+        assertEquals(3, parts.size)
+        assertEquals(100_000L, parts.sumOf { it.amount })
+        assertEquals(33_334L, parts[0].amount)
+        assertEquals("할부 2/3", parts[1].memo)
+        assertEquals(LocalDate.of(1970, 2, 1), java.time.Instant.ofEpochMilli(parts[1].occurredAt).atZone(java.time.ZoneOffset.UTC).toLocalDate())
+    }
+}
+
+
+class SubscriptionsTest {
+    private fun tx(m: String, amt: Long, y: Int, mo: Int, d: Int, memo: String = "") =
+        Subscriptions.Tx(m, amt, LocalDate.of(y, mo, d), java.time.YearMonth.of(y, mo), 5L, memo)
+
+    @Test fun findsMonthlySameAmount() {
+        val now = java.time.YearMonth.of(2026, 12)
+        val found = Subscriptions.find(
+            listOf(
+                tx("넷플릭스", 17_000, 2026, 10, 14), tx("넷플릭스", 17_000, 2026, 11, 14), tx("넷플릭스", 17_000, 2026, 12, 15),
+                tx("스타벅스", 6_500, 2026, 11, 3), tx("스타벅스", 6_500, 2026, 12, 20),
+                tx("쿠팡", 33_334, 2026, 11, 2, "할부 1/3"), tx("쿠팡", 33_334, 2026, 12, 2, "할부 2/3"),
+                tx("유튜브", 14_900, 2026, 9, 1), tx("유튜브", 14_900, 2026, 10, 1),
+            ),
+            now,
+        )
+        assertEquals(listOf("넷플릭스"), found.map { it.merchant })
+        assertEquals(3, found[0].months)
+        assertEquals(14, found[0].day)
+    }
+
+    @Test fun lastMonthEndingCounts() {
+        val found = Subscriptions.find(
+            listOf(tx("멜론", 10_900, 2026, 10, 25), tx("멜론", 10_900, 2026, 11, 25)),
+            java.time.YearMonth.of(2026, 12),
+        )
+        assertEquals(1, found.size)
+    }
+}
+
+class ShinhanSolTest {
+    private val posted = java.time.LocalDateTime.of(2026, 12, 24, 12, 51, 30)
+
+    @Test fun superSolDeposit() {
+        val p = PaymentParser.parse("입금\n100원 박진선 입출금(4326)\n12.24 12:51", posted, trustedSource = "신한 슈퍼SOL")!!
+        assertEquals(TxType.INCOME, p.type)
+        assertEquals(100L, p.amount)
+        assertEquals("박진선", p.merchant)
+        assertEquals("4326", p.cardLast4)
+        assertEquals(java.time.LocalDateTime.of(2026, 12, 24, 12, 51), p.occurredAt)
+    }
+
+    @Test fun superSolWithdrawal() {
+        val p = PaymentParser.parse("출금\n35,000원 홍길동 입출금(4326)\n12.24 18:02", posted, trustedSource = "신한 슈퍼SOL")!!
+        assertEquals(TxType.EXPENSE, p.type)
+        assertEquals("홍길동", p.merchant)
+    }
+
+    @Test fun kakaoBankStillWorks() {
+        val p = PaymentParser.parse("출금 100원\n입출금통장(3261) → 박진선", posted, trustedSource = "카카오뱅크")!!
+        assertEquals(TxType.EXPENSE, p.type)
+        assertEquals("박진선", p.merchant)
+    }
+}
+

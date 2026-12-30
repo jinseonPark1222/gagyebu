@@ -234,6 +234,7 @@ object AppIcons {
     val More by lazy { strokeIcon("more", circle(5f, 12f, 0.9f), circle(12f, 12f, 0.9f), circle(19f, 12f, 0.9f), width = 2.4f) }
     val Left by lazy { strokeIcon("left", "m15 6-6 6 6 6", width = 2f) }
     val Right by lazy { strokeIcon("right", "m9 6 6 6-6 6", width = 2f) }
+    val Down by lazy { strokeIcon("down", "m6 9 6 6 6-6", width = 2f) }
     val Close by lazy { strokeIcon("close", "M6 6l12 12M18 6 6 18", width = 2f) }
     val Check by lazy { strokeIcon("check", "m5 12.5 4.5 4.5L19 7.5", width = 2f) }
     val Trash by lazy { strokeIcon("trash", "M4 7h16", "M9 7V4.5h6V7", "M6.5 7l1 13h9l1-13") }
@@ -253,6 +254,16 @@ fun won(n: Long): String = numberFormat.format(n) + "원"
 fun num(n: Long): String = numberFormat.format(n)
 
 /** 막대 그래프 위 짧은 금액: 787,700 -> "79만" */
+/** 알림 글자용 금액: 8,500원 / 8.2만 원 / 120만 원 */
+fun manwonShort(n: Long): String = when {
+    n < 10_000 -> num(n) + "원"
+    n < 1_000_000 -> {
+        val t = (n + 500) / 1_000
+        if (t % 10 == 0L) "${t / 10}만 원" else "${t / 10}.${t % 10}만 원"
+    }
+    else -> "${(n + 5_000) / 10_000}만 원"
+}
+
 fun manwon(n: Long): String = if (n < 10_000) num(n) else "${(n + 5_000) / 10_000}만"
 
 /** 기간 이름: 지금 기간이면 '이번 달', 아니면 '11월' (시작일이 1일이 아니어도 시작하는 달 이름) */

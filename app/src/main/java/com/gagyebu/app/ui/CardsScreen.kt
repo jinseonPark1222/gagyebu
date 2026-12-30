@@ -116,7 +116,7 @@ fun CardsScreen(onBack: () -> Unit, vm: CardsViewModel = viewModel()) {
         LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             item {
                 Text(
-                    "결제 알림의 카드사·끝자리로 카드가 자동으로 생겨요. 이름을 바꾸거나 한 달 예산을 정할 수 있어요. 입력할 때 카드를 먼저 고르면 어떤 카드를 많이 쓰는지 보여요.",
+                    "결제 알림의 카드사·끝자리로 카드가 자동으로 생겨요. 이름을 바꾸거나 한 달 사용한도를 정할 수 있어요. 입력할 때 카드를 먼저 고르면 어떤 카드를 많이 쓰는지 보여요.",
                     fontSize = 13.sp,
                     color = Palette.Muted,
                     modifier = Modifier.padding(start = 4.dp, end = 4.dp, bottom = 6.dp),
@@ -197,7 +197,7 @@ private fun CardRowView(r: CardRow, onClick: () -> Unit) {
             }
             Spacer(Modifier.height(4.dp))
             Text(
-                if (over) "예산 ${won(c.budget)} · ${won(r.spent - c.budget)} 넘었어요" else "예산 ${won(c.budget)} 중 $percent% · ${won(c.budget - r.spent)} 남음",
+                if (over) "한도 ${won(c.budget)} · ${won(r.spent - c.budget)} 넘었어요" else "한도 ${won(c.budget)} 중 $percent% · ${won(c.budget - r.spent)} 남음",
                 fontSize = 12.sp,
                 color = if (over) Palette.Orange else Palette.Muted,
             )
@@ -249,11 +249,11 @@ private fun CardEditor(target: PayCard, onSave: (PayCard) -> Unit, onArchive: ()
         OutlinedTextField(
             value = budgetText,
             onValueChange = { v -> budgetText = v.filter { it.isDigit() }.take(10) },
-            label = { Text("이 카드 한 달 예산 (선택)") },
+            label = { Text("이 카드 한 달 사용한도 (선택)") },
             suffix = { Text("원") },
             supportingText = {
                 val v = budgetText.toLongOrNull() ?: 0L
-                Text(if (v > 0) won(v) + " · 통계와 예산 알림에 쓰여요" else "비워 두면 정하지 않아요")
+                Text(if (v > 0) won(v) + " · 홈·통계와 한도 알림에 쓰여요" else "비워 두면 정하지 않아요")
             },
             singleLine = true,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),

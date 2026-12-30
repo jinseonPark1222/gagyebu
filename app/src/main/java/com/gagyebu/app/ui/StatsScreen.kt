@@ -26,6 +26,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -101,10 +102,24 @@ data class StatsState(
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
+/** 다른 곳(결산 알림)에서 통계의 특정 달을 열 때 */
+object StatsJump {
+    val month = MutableStateFlow<YearMonth?>(null)
+}
+
 class StatsViewModel(app: Application) : AndroidViewModel(app) {
     private val repo = app.repo
     private val month = MutableStateFlow(repo.currentPeriod())
     private val kind = MutableStateFlow(Kind.EXPENSE)
+    private var lastCurrent = repo.currentPeriod()
+
+    /** 화면으로 돌아올 때 달이 바뀌었으면, 이번 달을 보고 있던 경우 새 달로 옮긴다 */
+    fun refreshPeriod() {
+        val cur = repo.currentPeriod()
+        if (cur == lastCurrent) return
+        if (month.value == lastCurrent) month.value = cur
+        lastCurrent = cur
+    }
 
     val state: StateFlow<StatsState> = combine(month, kind, repo.prefs.monthStartDay) { ym, k, sd -> Triple(ym, k, sd) }.flatMapLatest { (ym, k, sd) ->
         combine(
@@ -206,6 +221,8 @@ class StatsViewModel(app: Application) : AndroidViewModel(app) {
     fun setKind(k: String) { kind.value = k }
 
     fun prev() = month.update { it.minusMonths(1) }
+    /** 결산 알림을 눌러 들어왔을 때 그 달로 */
+    fun show(ym: YearMonth) { month.value = if (ym > repo.currentPeriod()) repo.currentPeriod() else ym }
     fun next() = month.update { if (it < repo.currentPeriod()) it.plusMonths(1) else it }
 }
 
@@ -217,6 +234,14 @@ fun StatsScreen(
 ) {
     val s by vm.state.collectAsStateWithLifecycle()
     val style by vm.chartStyle.collectAsStateWithLifecycle()
+    androidx.lifecycle.compose.LifecycleResumeEffect(Unit) {
+        vm.refreshPeriod()
+        onPauseOrDispose { }
+    }
+    val jump by StatsJump.month.collectAsStateWithLifecycle()
+    LaunchedEffect(jump) {
+        jump?.let { vm.show(it); StatsJump.month.value = null }
+    }
     val isIncome = s.kind == Kind.INCOME
     // 소분류 그래프로 들어간 대분류 (달·지출/수입을 바꾸면 처음으로)
     var drill by rememberSaveable(s.month, s.kind) { mutableStateOf<Long?>(null) }
@@ -434,8 +459,8 @@ private fun CardSpendCard(rows: List<CardSpendRow>, total: Long, onOpen: (Long) 
                 Spacer(Modifier.height(4.dp))
                 Text(
                     when {
-                        over -> "예산보다 ${won(r.spent - r.budget)} 넘었어요"
-                        hasBudget -> "예산의 $percent% · ${won(r.budget - r.spent)} 남음"
+                        over -> "한도보다 ${won(r.spent - r.budget)} 넘었어요"
+                        hasBudget -> "한도의 $percent% · ${won(r.budget - r.spent)} 남음"
                         else -> "전체 지출의 $percent%"
                     },
                     fontSize = 12.sp,
@@ -443,7 +468,7 @@ private fun CardSpendCard(rows: List<CardSpendRow>, total: Long, onOpen: (Long) 
                 )
             }
         }
-        Text("카드 이름·예산은 더보기 → 카드에서 바꿔요", fontSize = 12.sp, color = Palette.Muted)
+        Text("카드 이름·사용한도는 더보기 → 카드에서 바꿔요", fontSize = 12.sp, color = Palette.Muted)
     }
 }
 

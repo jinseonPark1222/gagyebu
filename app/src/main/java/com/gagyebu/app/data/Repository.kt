@@ -1,5 +1,7 @@
 package com.gagyebu.app.data
 
+import com.gagyebu.app.core.Installments
+
 import android.content.Context
 import androidx.core.content.edit
 import com.gagyebu.app.core.BrandCategories
@@ -156,6 +158,39 @@ class Prefs(context: Context) {
         _homeSwap.value = v
     }
 
+    /** 달력에 무지출 데이(🌱) 표시 (기본 켜짐, 0.7.0) */
+    private val _noSpendOn = MutableStateFlow(sp.getBoolean("no_spend_on", true))
+    val noSpendOn: StateFlow<Boolean> = _noSpendOn
+    fun setNoSpendOn(v: Boolean) {
+        sp.edit { putBoolean("no_spend_on", v) }
+        _noSpendOn.value = v
+    }
+
+    /** 달마다 결산 알림 (기본 켜짐, 0.7.0) */
+    private val _reportOn = MutableStateFlow(sp.getBoolean("monthly_report_on", true))
+    val monthlyReportOn: StateFlow<Boolean> = _reportOn
+    fun setMonthlyReportOn(v: Boolean) {
+        sp.edit { putBoolean("monthly_report_on", v) }
+        _reportOn.value = v
+    }
+    /** 마지막으로 결산 알림을 보낸 기간 ("2026-11"). 처음 깔았을 때는 비어 있다 */
+    var lastReportYm: String
+        get() = sp.getString("last_report_ym", "") ?: ""
+        set(v) = sp.edit { putString("last_report_ym", v) }
+
+    /** 정기결제 제안에서 '아니요'를 고른 것 ("가게|금액") */
+    private val _dismissedSubs = MutableStateFlow(sp.getStringSet("dismissed_subs", emptySet())!!.toSet())
+    val dismissedSubs: StateFlow<Set<String>> = _dismissedSubs
+    fun dismissSub(key: String) {
+        val next = _dismissedSubs.value + key
+        sp.edit { putStringSet("dismissed_subs", next) }
+        _dismissedSubs.value = next
+    }
+    private fun setDismissedSubs(v: Set<String>) {
+        sp.edit { putStringSet("dismissed_subs", v) }
+        _dismissedSubs.value = v
+    }
+
     /** 달력에서 하루 예산보다 많이 쓴 날 칠하기 (기본 꺼짐) */
     private val _tintOn = MutableStateFlow(sp.getBoolean("day_tint_on", false))
     val dayTintOn: StateFlow<Boolean> = _tintOn
@@ -244,6 +279,9 @@ class Prefs(context: Context) {
         put("dayTintColor", dayTintColor.value)
         put("catBudgets", catBudgetsToJson(catBudgets.value))
         put("cards", ExtrasJson.cardsToJson(cards.value))
+        put("noSpendOn", noSpendOn.value)
+        put("monthlyReportOn", monthlyReportOn.value)
+        put("dismissedSubs", org.json.JSONArray(dismissedSubs.value.toList()))
     }
 
     fun restore(o: JSONObject) {
@@ -266,6 +304,9 @@ class Prefs(context: Context) {
         if (o.has("dayTintOn")) setDayTint(o.optBoolean("dayTintOn", false), o.optString("dayTintColor", "orange"))
         if (o.has("catBudgets")) setCatBudgets(catBudgetsFromJson(o.optString("catBudgets", "")))
         if (o.has("cards")) setCards(ExtrasJson.cardsFromJson(o.optString("cards", "")))
+        if (o.has("noSpendOn")) setNoSpendOn(o.optBoolean("noSpendOn", true))
+        if (o.has("monthlyReportOn")) setMonthlyReportOn(o.optBoolean("monthlyReportOn", true))
+        o.optJSONArray("dismissedSubs")?.let { a -> setDismissedSubs((0 until a.length()).map { a.optString(it) }.toSet()) }
     }
 }
 
@@ -371,7 +412,8 @@ class Repository(private val db: AppDatabase, val prefs: Prefs) {
      * 카드 정보가 없는 알림(카카오뱅크 이체 등)은 null.
      */
     suspend fun cardFor(issuer: String?, last4: String?): Long? = cardLock.withLock {
-        val iss = issuer?.trim()?.ifBlank { null }
+        // '카카오페이머니'·'네이버페이포인트'처럼 페이 뒤에 붙은 말은 떼고 같은 페이로 본다
+        val iss = issuer?.trim()?.replace(PAY_SUFFIX, "$1")?.ifBlank { null }
         val l4 = last4?.trim()?.ifBlank { null }
         if (iss == null && l4 == null) return@withLock null
         // 지운 카드도 찾는다: 지운 카드의 알림이면 카드를 비워 두고 다시 만들지 않는다
@@ -379,7 +421,8 @@ class Repository(private val db: AppDatabase, val prefs: Prefs) {
         val found = if (l4 != null) {
             all.firstOrNull { it.last4 == l4 }
         } else {
-            all.firstOrNull { it.last4 == null && it.issuer == iss }
+            // 끝자리가 없으면 발급사나 카드 이름이 같은 카드 (직접 만든 '카카오페이' 카드도 찾게)
+            all.firstOrNull { it.last4 == null && (it.issuer == iss || it.name.trim() == iss) }
         }
         if (found != null) return@withLock if (found.archived) null else found.id
         saveCard(PayCard(id = 0, name = listOfNotNull(iss ?: "카드", l4).joinToString(" "), last4 = l4, issuer = iss))
@@ -434,6 +477,16 @@ class Repository(private val db: AppDatabase, val prefs: Prefs) {
     val pendingList: Flow<List<PendingPayment>> = db.pending().observeByStatus(PendingStatus.PENDING)
     val discardedList: Flow<List<PendingPayment>> = db.pending().observeByStatus(PendingStatus.DISCARDED)
     val pendingCount: Flow<Int> = db.pending().observePendingCount()
+    /** 한 기간의 내역 (결산용) */
+    suspend fun itemsInPeriod(ym: YearMonth): List<LedgerItem> =
+        db.ledger().rangeList(periodStartMillis(ym), periodEndMillis(ym))
+
+    suspend fun allCategories(): List<Category> = db.categories().all()
+
+    suspend fun firstItemAtNow(): Long? = db.ledger().firstAt()
+
+        /** 가장 처음 기록한 내역 시각 (없으면 null) */
+    val firstItemAt: Flow<Long?> = db.ledger().observeFirstAt()
     val sources: Flow<List<SourceApp>> =
         db.pending().observeSources().map { list -> list.filter { it.sourcePackage != FIXED_SOURCE } }
 
@@ -532,7 +585,7 @@ class Repository(private val db: AppDatabase, val prefs: Prefs) {
         val due = f.dueDate(ym)
         db.pending().inWindow(Time.dayStart(due.minusDays(3)), Time.dayStart(due.plusDays(4)))
             .filter { it.sourcePackage == FIXED_SOURCE && it.status == PendingStatus.PENDING && it.amount == amount }
-            .forEach { db.pending().update(it.copy(status = PendingStatus.DISCARDED)) }
+            .forEach { db.pending().update(it.copy(status = PendingStatus.DISCARDED, discardedAt = System.currentTimeMillis())) }
         prefs.setFixedItems(prefs.fixedItems.value.map { if (it.id == f.id) it.copy(lastMonth = ymKey(ym)) else it })
         return f
     }
@@ -680,7 +733,7 @@ class Repository(private val db: AppDatabase, val prefs: Prefs) {
                     put("occurredAt", p.occurredAt); put("issuer", p.issuer ?: ""); put("cardLast4", p.cardLast4 ?: "")
                     put("sourcePackage", p.sourcePackage); put("sourceLabel", p.sourceLabel); put("rawText", p.rawText)
                     put("mergedCount", p.mergedCount); put("mergedLabels", p.mergedLabels)
-                    put("suggestedCategoryId", p.suggestedCategoryId ?: -1L); put("status", p.status); put("receivedAt", p.receivedAt)
+                    put("suggestedCategoryId", p.suggestedCategoryId ?: -1L); put("status", p.status); put("receivedAt", p.receivedAt); p.discardedAt?.let { put("discardedAt", it) }
                 })
             }
         })
@@ -723,7 +776,7 @@ class Repository(private val db: AppDatabase, val prefs: Prefs) {
                 cardLast4 = p.optString("cardLast4").ifBlank { null }, sourcePackage = p.optString("sourcePackage"),
                 sourceLabel = p.optString("sourceLabel"), rawText = p.optString("rawText"), mergedCount = p.optInt("mergedCount"),
                 mergedLabels = p.optString("mergedLabels"), suggestedCategoryId = p.optId("suggestedCategoryId"),
-                status = p.optString("status", PendingStatus.PENDING), receivedAt = p.optLong("receivedAt"),
+                status = p.optString("status", PendingStatus.PENDING), receivedAt = p.optLong("receivedAt"), discardedAt = if (p.has("discardedAt")) p.optLong("discardedAt") else null,
             )
         }
         val rules = arr("rules").map { r -> MerchantRule(r.getString("key"), r.getLong("categoryId"), r.optLong("updatedAt")) }
@@ -771,8 +824,8 @@ class Repository(private val db: AppDatabase, val prefs: Prefs) {
     suspend fun getPending(id: Long): PendingPayment? = db.pending().get(id)
 
     /** 내역 입력 화면에서 고친 내용으로 저장하고, 대기함 항목은 저장됨으로 표시한다. */
-    suspend fun savePendingAs(pendingId: Long, item: LedgerItem) {
-        db.ledger().insert(item.copy(id = 0L, pendingId = pendingId))
+    suspend fun savePendingAs(pendingId: Long, item: LedgerItem, months: Int = 1) {
+        insertSplit(item.copy(id = 0L, pendingId = pendingId), months)
         db.pending().get(pendingId)?.let { db.pending().update(it.copy(status = PendingStatus.SAVED)) }
         if (item.categoryId != null) rememberMerchant(item.merchant, item.categoryId)
         requestBudgetCheck()
@@ -821,12 +874,14 @@ class Repository(private val db: AppDatabase, val prefs: Prefs) {
         if (brand.isNotBlank()) db.rules().put(MerchantRule("b:$brand", categoryId))
     }
 
-    suspend fun savePending(p: PendingPayment, categoryId: Long?): Undo {
+    suspend fun savePending(p: PendingPayment, categoryId: Long?, splitInstallments: Boolean = true): Undo {
         val isCancel = p.txType == TxType.CANCEL.name
         val kind = if (p.txType == TxType.INCOME.name) Kind.INCOME else Kind.EXPENSE
         val before = if (categoryId != null) rulesBefore(p.merchant) else emptyList()
         val cardId = runCatching { cardFor(p) }.getOrNull()
-        val ledgerId = db.ledger().insert(
+        // 할부 결제면 매달 나눠 넣는다 (대기함에서 '한 번에'를 고르면 나누지 않음)
+        val months = if (splitInstallments && kind == Kind.EXPENSE && !isCancel) Installments.monthsIn(p.rawText) else 1
+        val ledgerIds = insertSplit(
             LedgerItem(
                 kind = kind,
                 amount = if (isCancel) -p.amount else p.amount,
@@ -836,13 +891,14 @@ class Repository(private val db: AppDatabase, val prefs: Prefs) {
                 occurredAt = p.occurredAt,
                 pendingId = p.id,
                 cardId = cardId,
-            )
+            ),
+            months,
         )
         db.pending().update(p.copy(status = PendingStatus.SAVED))
         if (categoryId != null) rememberMerchant(p.merchant, categoryId)
         requestBudgetCheck()
         return {
-            db.ledger().delete(ledgerId)
+            ledgerIds.forEach { db.ledger().delete(it) }
             db.pending().get(p.id)?.let { db.pending().update(it.copy(status = PendingStatus.PENDING)) }
             restoreRules(before)
             requestBudgetCheck()
@@ -853,13 +909,13 @@ class Repository(private val db: AppDatabase, val prefs: Prefs) {
      * 카테고리가 정해진 결제만 한꺼번에 저장한다 (고른 것 또는 추천된 것).
      * skip: 저장하지 않을 결제 (예: 내 계좌끼리 옮긴 돈). 돌려주는 값: 저장한 건수.
      */
-    suspend fun saveAllPending(choices: Map<Long, Long>, skip: Set<Long> = emptySet()): Pair<Int, Undo> =
+    suspend fun saveAllPending(choices: Map<Long, Long>, skip: Set<Long> = emptySet(), noSplit: Set<Long> = emptySet()): Pair<Int, Undo> =
         inboxLock.withLock {
             val undos = mutableListOf<Undo>()
             db.pending().allPending().forEach { p ->
                 if (p.id in skip) return@forEach
                 val cat = choices[p.id] ?: p.suggestedCategoryId ?: return@forEach
-                undos += savePending(p, cat)
+                undos += savePending(p, cat, splitInstallments = p.id !in noSplit)
             }
             val undo: Undo = { undos.asReversed().forEach { it() } }
             undos.size to undo
@@ -867,16 +923,30 @@ class Repository(private val db: AppDatabase, val prefs: Prefs) {
 
     /** 버리기. 되돌리기 함수를 돌려준다. */
     suspend fun discardPending(p: PendingPayment): Undo {
-        db.pending().update(p.copy(status = PendingStatus.DISCARDED))
-        return { db.pending().get(p.id)?.let { db.pending().update(it.copy(status = PendingStatus.PENDING)) } }
+        db.pending().update(p.copy(status = PendingStatus.DISCARDED, discardedAt = System.currentTimeMillis()))
+        return { db.pending().get(p.id)?.let { db.pending().update(it.copy(status = PendingStatus.PENDING, discardedAt = null)) } }
     }
 
     suspend fun restorePending(p: PendingPayment) =
-        db.pending().update(p.copy(status = PendingStatus.PENDING))
+        db.pending().update(p.copy(status = PendingStatus.PENDING, discardedAt = null))
+
+    /** 버린 지 30일 지난 알림 지우기 (앱 시작할 때) */
+    suspend fun purgeOldDiscarded(): Int =
+        db.pending().purgeDiscarded(System.currentTimeMillis() - DISCARD_KEEP_DAYS * 86_400_000L)
+
+    /** 버린 알림 전부 비우기. 지운 개수를 돌려준다 */
+    suspend fun emptyDiscarded(): Int = db.pending().deleteDiscarded()
 
     // ---------- 내역 ----------
 
     suspend fun getItem(id: Long): LedgerItem? = db.ledger().get(id)
+
+    /** 내역 넣기. months가 2 이상이면 할부로 매달 나눠 넣는다. 넣은 id들을 돌려준다 */
+    suspend fun insertSplit(item: LedgerItem, months: Int = 1): List<Long> {
+        val ids = Installments.split(item, months).map { db.ledger().insert(it) }
+        requestBudgetCheck()
+        return ids
+    }
 
     suspend fun upsertItem(item: LedgerItem): Long {
         val id = if (item.id == 0L) db.ledger().insert(item) else { db.ledger().update(item); item.id }
@@ -962,3 +1032,9 @@ class Repository(private val db: AppDatabase, val prefs: Prefs) {
         )
     }
 }
+
+/** 버린 알림을 남겨 두는 날 수 */
+const val DISCARD_KEEP_DAYS = 30L
+
+/** 페이 뒤에 붙는 말 (카카오페이머니 → 카카오페이) */
+private val PAY_SUFFIX = Regex("(페이)(머니|포인트|충전)$")

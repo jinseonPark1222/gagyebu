@@ -13,8 +13,8 @@ android {
         applicationId = "com.gagyebu.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 12
-        versionName = "0.6.1"
+        versionCode = 17
+        versionName = "0.8.0"
     }
 
     // 테스트용 서명 키를 고정해 둔다. 그래야 새로 빌드한 APK를 기존 앱 위에 덮어 설치할 수 있다.
@@ -67,6 +67,10 @@ dependencies {
     implementation(libs.androidx.room.ktx)
     // 구글 계정 연결 (드라이브 백업용 권한 요청)
     implementation("com.google.android.gms:play-services-auth:21.3.0")
+    // 앱 잠금(지문)과 달마다 결산 알림 (0.7.0)
+    implementation("androidx.biometric:biometric:1.1.0")
+    implementation("androidx.fragment:fragment-ktx:1.8.5")
+    implementation("androidx.work:work-runtime-ktx:2.10.0")
     ksp(libs.androidx.room.compiler)
     debugImplementation(libs.androidx.compose.ui.tooling)
 

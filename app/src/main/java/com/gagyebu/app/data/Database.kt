@@ -72,6 +72,13 @@ interface LedgerDao {
     @Query("SELECT * FROM ledger")
     suspend fun all(): List<LedgerItem>
 
+    /** 가장 처음 기록한 내역의 시각 (무지출 데이는 이 날부터 센다) */
+    @Query("SELECT MIN(occurredAt) FROM ledger")
+    fun observeFirstAt(): Flow<Long?>
+
+    @Query("SELECT MIN(occurredAt) FROM ledger")
+    suspend fun firstAt(): Long?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertAll(list: List<LedgerItem>)
 
@@ -119,6 +126,14 @@ interface PendingDao {
 
     @Query("DELETE FROM pending")
     suspend fun deleteAll()
+
+    /** 버린 지(예전 것은 받은 지) before보다 오래된 버린 알림 지우기 */
+    @Query("DELETE FROM pending WHERE status = 'DISCARDED' AND COALESCE(discardedAt, receivedAt) < :before")
+    suspend fun purgeDiscarded(before: Long): Int
+
+    /** 버린 알림 전부 지우기 */
+    @Query("DELETE FROM pending WHERE status = 'DISCARDED'")
+    suspend fun deleteDiscarded(): Int
 }
 
 @Dao
@@ -144,7 +159,7 @@ interface MerchantRuleDao {
 
 @Database(
     entities = [Category::class, LedgerItem::class, PendingPayment::class, MerchantRule::class],
-    version = 2,
+    version = 3,
     exportSchema = false,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -156,13 +171,20 @@ abstract class AppDatabase : RoomDatabase() {
     companion object {
         fun build(context: Context): AppDatabase =
             Room.databaseBuilder(context, AppDatabase::class.java, "gagyebu.db")
-                .addMigrations(MIGRATION_1_2)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                 .build()
 
         /** 0.5.1: 내역에 '낸 카드' 칸 추가. 기존 내역은 그대로 두고 카드는 비워 둔다 */
         val MIGRATION_1_2 = object : Migration(1, 2) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE ledger ADD COLUMN cardId INTEGER")
+            }
+        }
+
+        /** 0.7.1: 대기함 알림에 '버린 시각' 칸 추가 (버린 알림 30일 뒤 자동 삭제용) */
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE pending ADD COLUMN discardedAt INTEGER")
             }
         }
     }

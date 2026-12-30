@@ -85,8 +85,8 @@ class BudgetAlerter(private val context: Context, private val repo: Repository) 
             if (level <= prefs.cardAlertLevelSent(ym, card.id)) continue
             if (!canNotify(context)) return
             val percent = BudgetMath.usedPercent(spent, card.budget)
-            val title = if (level >= 2) "${card.name} 예산을 넘었어요" else "${card.name} 예산의 $percent%를 썼어요"
-            post(CARD_NOTIFICATION_BASE + (card.id % 10_000).toInt(), title, "이번 달 ${card.name} ${won(spent)} / 예산 ${won(card.budget)}")
+            val title = if (level >= 2) "${card.name} 사용한도를 넘었어요" else "${card.name} 사용한도의 $percent%를 썼어요"
+            post(CARD_NOTIFICATION_BASE + (card.id % 10_000).toInt(), title, "이번 달 ${card.name} ${won(spent)} / 한도 ${won(card.budget)}")
             prefs.setCardAlertLevelSent(ym, card.id, level)
         }
     }
