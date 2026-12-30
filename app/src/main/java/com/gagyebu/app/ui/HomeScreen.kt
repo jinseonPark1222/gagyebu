@@ -24,7 +24,9 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -33,6 +35,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -55,6 +58,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.gagyebu.app.core.BudgetMath
 import com.gagyebu.app.core.Periods
+import com.gagyebu.app.core.Subscriptions
 import com.gagyebu.app.data.Category
 import com.gagyebu.app.data.FixedItem
 import com.gagyebu.app.data.Kind
@@ -104,6 +108,8 @@ data class DayCell(
     val hasPlan: Boolean = false,
     /** 많이 쓴 날 색칠 단계: 0 없음, 1 하루 예산보다 많이, 2 두 배 넘게 */
     val tint: Int = 0,
+    /** 무지출 데이: 지난 날인데 쓴 돈이 없음 (첫 기록 날부터) */
+    val noSpend: Boolean = false,
 )
 
 data class HomeState(
@@ -132,13 +138,39 @@ data class HomeState(
     val cardRows: List<HomeCardRow> = emptyList(),
     /** 오늘선: 기간 중 오늘까지 지난 날짜 비율(%). 지난 달이면 100 */
     val todayPercent: Int = 100,
+    /** 무지출 데이 수, 어제까지 이어진 연속 일수 (-1이면 표시 안 함) */
+    val noSpendDays: Int = -1,
+    val noSpendStreak: Int = 0,
+    /** 정기결제 제안 (없으면 null) */
+    val subSuggestion: SubSuggestion? = null,
 )
+
+/** 매달 나가는 돈 찾기에서 빼는 큰 카테고리 (배달·커피는 구독이 아니니까) */
+private val SUB_SKIP_TOPS = setOf("식비", "카페")
+
+/** 정기결제 제안: 같은 가게·같은 금액이 여러 달 이어서 나갔다 */
+data class SubSuggestion(val key: String, val merchant: String, val amount: Long, val months: Int, val day: Int, val categoryId: Long?)
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class HomeViewModel(app: Application) : AndroidViewModel(app) {
     private val repo = app.repo
     private val period = MutableStateFlow(repo.currentPeriod())
     private val selected = MutableStateFlow<LocalDate?>(LocalDate.now())
+    /** 오늘 날짜. 앱을 켜 둔 채 날짜·달이 바뀌어도 다시 열면 맞춰진다 (onResume에서 갱신) */
+    private val today = MutableStateFlow(LocalDate.now())
+    private var lastCurrent = repo.currentPeriod()
+
+    /** 화면으로 돌아올 때: 날이 바뀌었으면 오늘선·하루 권장을 다시 계산, 달이 바뀌었으면 새 달로 */
+    fun refreshToday() {
+        val now = LocalDate.now()
+        val prevToday = today.value
+        if (now == prevToday) return
+        today.value = now
+        val cur = repo.currentPeriod()
+        if (period.value == lastCurrent) period.value = cur
+        if (selected.value == prevToday) selected.value = now
+        lastCurrent = cur
+    }
 
     private data class Settings(
         val budget: Long,
@@ -156,6 +188,7 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
         val pending: Int,
         val cards: Map<Long, String>,
         val cardList: List<com.gagyebu.app.data.PayCard>,
+        val firstAt: Long?,
     )
 
     private val settings = combine(
@@ -163,12 +196,58 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
     ) { b, f, on, c, sw -> Settings(b, f, on, c, sw) }
 
     private val data = combine(period, repo.prefs.monthStartDay) { ym, sd -> ym to sd }.flatMapLatest { (ym, sd) ->
-        combine(repo.monthItems(ym, sd), repo.categories, repo.pendingCount, repo.prefs.cards) { items, cats, pend, cards ->
-            Data(ym, sd, items, cats, pend, cards.associate { it.id to it.name }, cards)
+        combine(repo.monthItems(ym, sd), repo.categories, repo.pendingCount, repo.prefs.cards, repo.firstItemAt) { items, cats, pend, cards, firstAt ->
+            Data(ym, sd, items, cats, pend, cards.associate { it.id to it.name }, cards, firstAt)
         }
     }
 
-    val state: StateFlow<HomeState> = combine(data, settings, selected) { d, st, sel -> build(d, st, sel) }
+    /** 정기결제 제안: 최근 4기간 지출에서 찾고, 고정 지출에 이미 있거나 '아니요'한 것은 뺀다 */
+    private fun subSuggestionFlow(): kotlinx.coroutines.flow.Flow<SubSuggestion?> =
+        repo.prefs.monthStartDay.flatMapLatest { sd ->
+            val cur = repo.currentPeriod()
+            combine(repo.itemsBetween(cur.minusMonths(3), cur, sd), repo.prefs.fixedItems, repo.prefs.dismissedSubs, repo.categories) { items, fixed, dismissed, cats ->
+                // 저축(적금 이체 등)은 이미 '저축'으로 따로 보니 빼고,
+                // 식비·카페(소분류 포함)도 뺀다: 같은 가게 배달·커피가 구독처럼 잡히지 않게
+                val saving = repo.savingIds(cats)
+                val byId = cats.associateBy { it.id }
+                fun topName(id: Long?): String? {
+                    var c = id?.let { byId[it] }
+                    while (c?.parentId != null) c = byId[c.parentId]
+                    return c?.name
+                }
+                val skip = cats.filter { topName(it.id) in SUB_SKIP_TOPS }.map { it.id }.toSet() + saving
+                val txs = items.filter { it.kind == Kind.EXPENSE && it.amount > 0 && it.categoryId !in skip }.map {
+                    val d = Time.toLocal(it.occurredAt).toLocalDate()
+                    Subscriptions.Tx(it.merchant, it.amount, d, Periods.current(d, sd), it.categoryId, it.memo)
+                }
+                val fixedNames = fixed.map { com.gagyebu.app.core.MerchantKey.exact(it.name) }.toSet()
+                Subscriptions.find(txs, cur)
+                    .firstOrNull { it.key !in dismissed && com.gagyebu.app.core.MerchantKey.exact(it.merchant) !in fixedNames }
+                    ?.let { SubSuggestion(it.key, it.merchant, it.amount, it.months, it.day, it.categoryId) }
+            }
+        }
+
+    /** 제안을 고정 지출에 넣기 (되돌리기 가능) */
+    fun acceptSub(sub: SubSuggestion) = viewModelScope.launch {
+        val before = repo.prefs.fixedItems.value
+        repo.saveFixed(
+            com.gagyebu.app.data.FixedItem(
+                id = 0L, name = sub.merchant, amount = sub.amount, kind = Kind.EXPENSE, categoryId = sub.categoryId, day = sub.day,
+            )
+        )
+        repo.offerUndo("${sub.merchant}을(를) 고정 지출에 넣었어요 (매달 ${sub.day}일)") { repo.prefs.setFixedItems(before) }
+    }
+
+    fun dismissSub(sub: SubSuggestion) = repo.prefs.dismissSub(sub.key)
+
+    private val extras = combine(repo.prefs.noSpendOn, subSuggestionFlow()) { on, sub -> on to sub }
+
+    val state: StateFlow<HomeState> = combine(data, settings, selected, today, extras) { d, st, sel, _, ex ->
+        build(d, st, sel).let { h ->
+            if (!ex.first) h.copy(noSpendDays = -1, cells = h.cells.map { it.copy(noSpend = false) }, subSuggestion = ex.second)
+            else h.copy(subSuggestion = ex.second)
+        }
+    }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), HomeState())
 
     private fun build(d: Data, st: Settings, sel: LocalDate?): HomeState {
@@ -184,6 +263,9 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
         val plans = upcomingFixed(st.fixed, first, last, today)
         val periodDays = ChronoUnit.DAYS.between(first, last) + 1
         val base = if (st.tintOn && st.budget > 0) st.budget / periodDays else 0L
+        // 무지출 데이: 첫 기록 날부터 어제까지, 쓴 돈(저축 빼고)이 없는 날
+        val firstDay = d.firstAt?.let { Time.toLocal(it).toLocalDate() }
+        fun noSpendOn(date: LocalDate, spent: Long) = firstDay != null && !date.isBefore(firstDay) && date.isBefore(today) && spent <= 0
 
         // 일요일부터 시작하는 주 단위로 칸을 만든다
         val gridStart = first.minusDays((first.dayOfWeek.value % 7).toLong())
@@ -207,6 +289,7 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
                         spent > base * 2 -> 2
                         else -> 1
                     },
+                    noSpend = noSpendOn(date, spent),
                 )
             }
         }.toList()
@@ -232,6 +315,19 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
             periodLabel = Periods.label(d.ym, d.sd),
             isCurrent = d.ym >= repo.currentPeriod(),
             daysLeft = Periods.daysLeft(today, d.ym, d.sd),
+            noSpendDays = if (firstDay == null) -1 else cells.count { it.inPeriod && it.noSpend },
+            noSpendStreak = run {
+                var n = 0
+                var day = today.minusDays(1)
+                val byDay = cells.associateBy { it.date }
+                while (!day.isBefore(first)) {
+                    val c = byDay[day] ?: break
+                    if (!c.noSpend) break
+                    n++
+                    day = day.minusDays(1)
+                }
+                n
+            },
             todayPercent = if (today.isBefore(first)) 0 else if (today.isAfter(last)) 100
                 else ((ChronoUnit.DAYS.between(first, today) + 1) * 100 / periodDays).toInt(),
             budget = st.budget,
@@ -278,6 +374,14 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
 
     fun select(d: LocalDate) { selected.value = d }
 
+    /** 고른 달로 바로 이동 (이번 기간보다 뒤는 이번 기간으로) */
+    fun goTo(ym: YearMonth) {
+        val cur = repo.currentPeriod()
+        val next = if (ym > cur) cur else ym
+        period.value = next
+        selected.value = if (next == cur) LocalDate.now() else null
+    }
+
     /** 기간 이동 (-1 이전, +1 다음). 이번 기간보다 뒤로는 가지 않는다 */
     fun shift(delta: Int) {
         val cur = repo.currentPeriod()
@@ -301,6 +405,7 @@ fun HomeScreen(
     onOpenItem: (Long) -> Unit,
     onOpenHistory: () -> Unit,
     onAddOn: (LocalDate) -> Unit,
+    onOpenCard: (Long, YearMonth) -> Unit = { _, _ -> },
     vm: HomeViewModel = viewModel(),
 ) {
     val s by vm.state.collectAsStateWithLifecycle()
@@ -315,6 +420,7 @@ fun HomeScreen(
         }
     }
     LifecycleResumeEffect(Unit) {
+        vm.refreshToday()
         vm.runFixed()
         onPauseOrDispose { }
     }
@@ -328,8 +434,9 @@ fun HomeScreen(
             ) {
                 item { HomeHeader(s, vm, wide = false, onOpenHistory = onOpenHistory) }
                 item { ListenerPermissionCard() }
-                item { BudgetStrip(s) { showBudget = true } }
+                item { BudgetStrip(s, { showBudget = true }, onOpenCard) }
                 if (s.pendingCount > 0) item { InboxBanner(s.pendingCount, onOpenInbox) }
+                s.subSuggestion?.let { sub -> item(key = "sub") { SubSuggestionCard(sub, { vm.acceptSub(sub) }, { vm.dismissSub(sub) }) } }
                 item { CalendarCard(s, vm::select, vm::shift) }
                 item { PeriodTotals(s) }
                 item { SelectedDayCard(s, onOpenItem, onAddOn) }
@@ -349,9 +456,9 @@ fun HomeScreen(
             Row(Modifier.fillMaxSize()) {
                 if (s.swap) {
                     ListPane(ls, listVm, onOpenItem, listState, s.selected, Modifier.weight(1f))
-                    CalendarPane(s, vm, onOpenInbox, onAddOn, { showBudget = true }, Modifier.weight(1f))
+                    CalendarPane(s, vm, onOpenInbox, onAddOn, { showBudget = true }, onOpenCard, Modifier.weight(1f))
                 } else {
-                    CalendarPane(s, vm, onOpenInbox, onAddOn, { showBudget = true }, Modifier.weight(1f))
+                    CalendarPane(s, vm, onOpenInbox, onAddOn, { showBudget = true }, onOpenCard, Modifier.weight(1f))
                     ListPane(ls, listVm, onOpenItem, listState, s.selected, Modifier.weight(1f))
                 }
             }
@@ -377,6 +484,7 @@ private fun CalendarPane(
     onOpenInbox: () -> Unit,
     onAddOn: (LocalDate) -> Unit,
     onSetBudget: () -> Unit,
+    onOpenCard: (Long, YearMonth) -> Unit,
     modifier: Modifier,
 ) {
     LazyColumn(
@@ -386,8 +494,9 @@ private fun CalendarPane(
     ) {
         item { HomeHeader(s, vm, wide = true, onOpenHistory = {}) }
         item { ListenerPermissionCard() }
-        item { BudgetStrip(s, onSetBudget) }
+        item { BudgetStrip(s, onSetBudget, onOpenCard) }
         if (s.pendingCount > 0) item { InboxBanner(s.pendingCount, onOpenInbox) }
+        s.subSuggestion?.let { sub -> item(key = "sub") { SubSuggestionCard(sub, { vm.acceptSub(sub) }, { vm.dismissSub(sub) }) } }
         item { CalendarCard(s, vm::select, vm::shift) }
         item { PeriodTotals(s) }
         s.selected?.let { day ->
@@ -431,7 +540,25 @@ private fun ListPane(
 private fun HomeHeader(s: HomeState, vm: HomeViewModel, wide: Boolean, onOpenHistory: () -> Unit) {
     Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         IconButton(onClick = { vm.shift(-1) }) { Icon(AppIcons.Left, contentDescription = "이전 달", tint = Palette.Sub) }
-        Text(s.periodLabel, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+        var pickMonth by remember { mutableStateOf(false) }
+        Row(
+            Modifier
+                .clip(RoundedCornerShape(10.dp))
+                .clickable { pickMonth = true }
+                .padding(horizontal = 4.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(s.periodLabel, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+            Icon(AppIcons.Down, contentDescription = "달 고르기", tint = Palette.Muted, modifier = Modifier.padding(start = 2.dp).size(18.dp))
+        }
+        if (pickMonth) {
+            MonthPickerDialog(
+                selected = s.period,
+                max = LocalContext.current.repo.currentPeriod(),
+                onPick = { vm.goTo(it); pickMonth = false },
+                onDismiss = { pickMonth = false },
+            )
+        }
         IconButton(onClick = { vm.shift(1) }, enabled = !s.isCurrent) {
             Icon(AppIcons.Right, contentDescription = "다음 달", tint = if (s.isCurrent) Palette.Line else Palette.Sub)
         }
@@ -465,7 +592,7 @@ private fun HomeHeader(s: HomeState, vm: HomeViewModel, wide: Boolean, onOpenHis
  * 오른쪽 위 '카드별' 버튼으로 카드별 사용률 보기와 바꾼다 (고른 보기는 기억).
  */
 @Composable
-private fun BudgetStrip(s: HomeState, onSetBudget: () -> Unit) {
+private fun BudgetStrip(s: HomeState, onSetBudget: () -> Unit, onOpenCard: (Long, YearMonth) -> Unit) {
     val prefs = LocalContext.current.repo.prefs
     val view by prefs.homeBudgetView.collectAsStateWithLifecycle()
     val cardMode = view == "card"
@@ -491,7 +618,7 @@ private fun BudgetStrip(s: HomeState, onSetBudget: () -> Unit) {
         Spacer(Modifier.height(4.dp))
 
         if (cardMode) {
-            CardUsageRows(s.cardRows)
+            CardUsageRows(s.cardRows) { id -> onOpenCard(id, s.period) }
             val limited = s.cardRows.filter { it.budget > 0 }
             if (limited.isNotEmpty()) {
                 val lim = limited.sumOf { it.budget }
@@ -636,12 +763,13 @@ private fun UsageBar(percent: Int, color: Color, height: androidx.compose.ui.uni
 /**
  * 카드별 사용률: 카드 이름 · 막대 · %.
  * 사용한도(카드 화면에서 정한 한 달 한도)가 있으면 한도 대비, 없으면 이번 달 지출 중 비중.
- * 줄을 누르면 그 자리에서 한도를 정하거나 고칠 수 있다 (카드 화면과 같은 값).
+ * 카드 이름 쪽을 누르면 한도 정하기, 막대·% 쪽을 누르면 그 카드의 이번 달 내역.
  */
 @Composable
-private fun CardUsageRows(rows: List<HomeCardRow>) {
+private fun CardUsageRows(rows: List<HomeCardRow>, onOpenCard: (Long) -> Unit) {
     val repo = LocalContext.current.repo
     var editing by remember { mutableStateOf<HomeCardRow?>(null) }
+    var showAll by rememberSaveable { mutableStateOf(false) }
     if (rows.isEmpty()) {
         Text(
             "카드로 저장한 지출이 아직 없어요. 입력할 때 카드를 고르거나, 결제 알림으로 저장하면 여기에 보여요.",
@@ -651,21 +779,21 @@ private fun CardUsageRows(rows: List<HomeCardRow>) {
         )
         return
     }
-    val shown = rows.take(4)
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.padding(vertical = 2.dp)) {
+    val shown = if (showAll) rows else rows.take(4)
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp), modifier = Modifier.padding(vertical = 2.dp)) {
         shown.forEach { r ->
             val hasBudget = r.budget > 0
             val pct = if (hasBudget) BudgetMath.usedPercent(r.spent, r.budget) else (r.share * 100).toInt()
             val over = hasBudget && r.spent > r.budget
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .clickable { editing = r }
-                    .padding(vertical = 5.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(Modifier.width(100.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                // 이름 쪽: 한도 정하기
+                Column(
+                    Modifier
+                        .width(108.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { editing = r }
+                        .padding(vertical = 6.dp, horizontal = 2.dp)
+                ) {
                     Text(r.name, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(
                         if (hasBudget) "${shortWon(r.spent)} / ${shortWon(r.budget)}" else "한도 정하기 ›",
@@ -674,19 +802,36 @@ private fun CardUsageRows(rows: List<HomeCardRow>) {
                         maxLines = 1,
                     )
                 }
-                Box(Modifier.weight(1f)) {
-                    UsageBar(pct, if (over) Palette.Orange else if (hasBudget) Palette.Teal else Palette.Blue, 8.dp)
-                }
-                Spacer(Modifier.width(10.dp))
-                Column(horizontalAlignment = Alignment.End, modifier = Modifier.width(60.dp)) {
-                    Text("$pct%", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = if (over) Palette.Orange else Palette.Ink)
-                    Text(if (over) "한도 넘음" else if (hasBudget) "한도 대비" else "지출 비중", fontSize = 10.sp, color = if (over) Palette.Orange else Palette.Muted)
+                // 막대·% 쪽: 이 카드 내역 보기
+                Row(
+                    Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { onOpenCard(r.id) }
+                        .padding(start = 6.dp, top = 6.dp, bottom = 6.dp, end = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(Modifier.weight(1f)) {
+                        UsageBar(pct, if (over) Palette.Orange else if (hasBudget) Palette.Teal else Palette.Blue, 8.dp)
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Column(horizontalAlignment = Alignment.End, modifier = Modifier.width(58.dp)) {
+                        Text("$pct%", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = if (over) Palette.Orange else Palette.Ink)
+                        Text(if (over) "한도 넘음" else if (hasBudget) "한도 대비" else "지출 비중", fontSize = 10.sp, color = if (over) Palette.Orange else Palette.Muted)
+                    }
                 }
             }
         }
-        if (rows.size > shown.size) {
-            Text("외 ${rows.size - shown.size}장 · 더보기 → 카드에서 전부 볼 수 있어요", fontSize = 11.sp, color = Palette.Muted)
+        if (rows.size > 4) {
+            Text(
+                if (showAll) "접기 ▴" else "${rows.size - 4}장 더 보기 ▾",
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = Palette.Sub,
+                modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { showAll = !showAll }.padding(vertical = 4.dp, horizontal = 2.dp),
+            )
         }
+        Text("카드 이름을 누르면 한도, 막대를 누르면 그 카드 내역", fontSize = 11.sp, color = Palette.Muted)
     }
     editing?.let { r ->
         BudgetDialog(
@@ -700,6 +845,62 @@ private fun CardUsageRows(rows: List<HomeCardRow>) {
             onDismiss = { editing = null },
         )
     }
+}
+
+/** 달 고르기: 연도 넘기기 + 12달. 이번 기간보다 뒤의 달은 고를 수 없다 */
+@Composable
+private fun MonthPickerDialog(selected: YearMonth, max: YearMonth, onPick: (YearMonth) -> Unit, onDismiss: () -> Unit) {
+    var year by remember { mutableStateOf(selected.year) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = { year-- }, enabled = year > 2000) { Icon(AppIcons.Left, contentDescription = "이전 해", tint = Palette.Sub) }
+                Text("${year}년", fontSize = 18.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center, modifier = Modifier.weight(1f))
+                IconButton(onClick = { year++ }, enabled = year < max.year) {
+                    Icon(AppIcons.Right, contentDescription = "다음 해", tint = if (year < max.year) Palette.Sub else Palette.Line)
+                }
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                (0 until 4).forEach { r ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        (1..3).forEach { c ->
+                            val m = r * 3 + c
+                            val ym = YearMonth.of(year, m)
+                            val future = ym > max
+                            val sel = ym == selected
+                            val isNow = ym == max
+                            Box(
+                                Modifier
+                                    .weight(1f)
+                                    .height(44.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(if (sel) Palette.Teal else Palette.Chip)
+                                    .then(if (isNow && !sel) Modifier.border(1.5.dp, Palette.Teal, RoundedCornerShape(12.dp)) else Modifier)
+                                    .clickable(enabled = !future) { onPick(ym) },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    "${m}월",
+                                    fontSize = 15.sp,
+                                    fontWeight = if (sel || isNow) FontWeight.Bold else FontWeight.Normal,
+                                    color = when {
+                                        sel -> Color.White
+                                        future -> Palette.Line
+                                        else -> Palette.Ink
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = { onPick(max) }) { Text("이번 달로") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("닫기") } },
+    )
 }
 
 /** 한 달 달력: 날짜마다 쓴 돈·들어온 돈·예정 고정 지출. 좌우로 밀면 기간 이동 */
@@ -801,6 +1002,7 @@ private fun DayCellView(
         )
         if (c.inPeriod) {
             if (c.spent > 0) AmountLine("−${shortWon(c.spent)}", Palette.Sub, 12)
+            if (c.noSpend) AmountLine("🌱", Palette.TealDark, 12)
             if (c.back > 0) AmountLine("+${shortWon(c.back)}", Palette.Blue, 12)
             if (c.hasPlan) AmountLine(if (c.planned > 0) "예정 ${shortWon(c.planned)}" else "예정", Palette.Muted, 10)
         }
@@ -822,11 +1024,31 @@ private fun AmountLine(text: String, color: Color, size: Int) {
 
 @Composable
 private fun PeriodTotals(s: HomeState) {
-    Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
-        Text(monthName(s.period, s.isCurrent), fontSize = 13.sp, color = Palette.Muted, modifier = Modifier.weight(1f))
-        Text("지출 ${won(s.spent)}", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-        if (s.income > 0) {
-            Text("  ·  수입 +${won(s.income)}", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Palette.Blue)
+    Column {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
+            Text(monthName(s.period, s.isCurrent), fontSize = 13.sp, color = Palette.Muted, modifier = Modifier.weight(1f))
+            Text("지출 ${won(s.spent)}", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            if (s.income > 0) {
+                Text("  ·  수입 +${won(s.income)}", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Palette.Blue)
+            }
+        }
+        if (s.noSpendDays >= 0) {
+            Spacer(Modifier.height(6.dp))
+            Text(
+                when {
+                    s.noSpendDays == 0 -> "🌱 무지출 데이 0일 · 하루도 안 쓰면 달력에 새싹이 생겨요"
+                    s.noSpendStreak >= 2 -> "🌱 무지출 데이 ${s.noSpendDays}일 · ${s.noSpendStreak}일 연속!"
+                    else -> "🌱 무지출 데이 ${s.noSpendDays}일"
+                },
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = Palette.TealDark,
+                modifier = Modifier
+                    .padding(horizontal = 4.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(Palette.TealSoft)
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+            )
         }
     }
 }
@@ -883,6 +1105,37 @@ private fun PlannedRow(f: PlannedFixed) {
         }
         Spacer(Modifier.width(8.dp))
         Text("예정 ${if (f.isIncome) "+" else "−"}${won(f.amount)}", fontSize = 14.sp, color = Palette.Muted)
+    }
+}
+
+@Composable
+private fun SubSuggestionCard(sub: SubSuggestion, onAccept: () -> Unit, onDismiss: () -> Unit) {
+    WhiteCard(padding = 16.dp) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("🔁", fontSize = 22.sp)
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                Text("매달 나가는 돈을 찾았어요", fontSize = 12.sp, color = Palette.Muted)
+                Text(
+                    "${sub.merchant} ${won(sub.amount)}",
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text("${sub.months}달 이어서 · 매달 ${sub.day}일쯤", fontSize = 12.sp, color = Palette.Sub)
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Text(
+            "고정 지출에 넣으면 달력에 '예정'으로 미리 보이고, 빠뜨리지 않게 대기함에 올려줘요.",
+            fontSize = 12.sp,
+            color = Palette.Muted,
+        )
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            TextButton(onClick = onDismiss) { Text("아니요", color = Palette.Muted) }
+            TextButton(onClick = onAccept) { Text("고정 지출에 넣기", color = Palette.Teal, fontWeight = FontWeight.SemiBold) }
+        }
     }
 }
 

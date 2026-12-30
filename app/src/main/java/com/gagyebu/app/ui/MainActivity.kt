@@ -60,6 +60,7 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.gagyebu.app.BuildConfig
 import com.gagyebu.app.GagyebuApp
+import com.gagyebu.app.appLock
 import androidx.compose.runtime.setValue
 import com.gagyebu.app.notify.InboxNotifier
 import com.gagyebu.app.repo
@@ -90,7 +91,7 @@ object Routes {
         "history?cat=${cat ?: -1L}&ym=${ym ?: ""}&cal=$calendar&card=${card ?: -1L}"
 }
 
-class MainActivity : ComponentActivity() {
+class MainActivity : androidx.fragment.app.FragmentActivity() {
     /** 새 결제 알림·위젯을 눌러서 들어오면 열 화면 (대기함 / 입력) */
     private val openTarget = mutableStateOf<String?>(null)
 
@@ -103,9 +104,24 @@ class MainActivity : ComponentActivity() {
         if (savedInstanceState == null) openTarget.value = targetOf(intent)
         setContent {
             GagyebuTheme {
-                AppRoot(openTarget = openTarget.value, onOpened = { openTarget.value = null })
+                val locked by appLock.locked.collectAsStateWithLifecycle()
+                androidx.compose.foundation.layout.Box {
+                    AppRoot(openTarget = openTarget.value, onOpened = { openTarget.value = null })
+                    if (locked) LockScreen()
+                }
             }
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        appLock.onForeground()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        // 화면 돌리기처럼 잠깐 다시 만드는 경우는 나간 것으로 치지 않는다
+        if (!isChangingConfigurations) appLock.onBackground()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -133,7 +149,8 @@ class MainActivity : ComponentActivity() {
 
     private fun targetOf(intent: Intent?): String? =
         intent?.getStringExtra(InboxNotifier.EXTRA_OPEN)?.takeIf {
-            it == InboxNotifier.OPEN_INBOX || it == BudgetWidget.OPEN_ENTRY
+            it == InboxNotifier.OPEN_INBOX || it == BudgetWidget.OPEN_ENTRY ||
+                it.startsWith(com.gagyebu.app.notify.MonthlyReport.OPEN_STATS_PREFIX)
         }
 }
 
@@ -149,6 +166,11 @@ private fun AppRoot(openTarget: String?, onOpened: () -> Unit) {
             when (openTarget) {
                 InboxNotifier.OPEN_INBOX -> nav.switchTab(Routes.INBOX)
                 BudgetWidget.OPEN_ENTRY -> nav.navigate(Routes.entry())
+                else -> if (openTarget.startsWith(com.gagyebu.app.notify.MonthlyReport.OPEN_STATS_PREFIX)) {
+                    runCatching { java.time.YearMonth.parse(openTarget.removePrefix(com.gagyebu.app.notify.MonthlyReport.OPEN_STATS_PREFIX)) }
+                        .getOrNull()?.let { StatsJump.month.value = it }
+                    nav.switchTab(Routes.STATS)
+                }
             }
             onOpened()
         }
@@ -235,6 +257,7 @@ private fun AppRoot(openTarget: String?, onOpened: () -> Unit) {
                     onOpenItem = { id -> nav.navigate(Routes.entry(id)) },
                     onOpenHistory = { nav.navigate(Routes.history()) },
                     onAddOn = { date -> nav.navigate(Routes.entryOn(date)) },
+                    onOpenCard = { card, ym -> nav.navigate(Routes.history(ym = ym, card = card)) },
                 )
             }
             composable(Routes.INBOX) {

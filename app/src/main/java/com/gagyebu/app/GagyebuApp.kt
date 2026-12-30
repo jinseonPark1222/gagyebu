@@ -17,6 +17,7 @@ class GagyebuApp : Application() {
     lateinit var repo: Repository
         private set
     lateinit var drive: DriveSync
+    lateinit var lock: com.gagyebu.app.security.AppLock
         private set
 
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -25,13 +26,19 @@ class GagyebuApp : Application() {
         super.onCreate()
         repo = Repository(AppDatabase.build(this), Prefs(this))
         drive = DriveSync(this, repo, appScope)
+        lock = com.gagyebu.app.security.AppLock(this)
         drive.onAppStart()
         appScope.launch {
             repo.ensureSeeded()
             runCatching { repo.ensureSavingsCategory() }
             runCatching { repo.ensureDefaultSubs() }
             runCatching { repo.runFixedItems() }
+            // 버린 지 30일 지난 알림은 지운다
+            runCatching { repo.purgeOldDiscarded() }
+            // 달마다 결산: 앱을 열 때 한 번 확인 + 백그라운드로 하루 두 번 확인
+            runCatching { com.gagyebu.app.notify.MonthlyReport.check(this@GagyebuApp, repo) }
         }
+        runCatching { com.gagyebu.app.notify.MonthlyReport.schedule(this) }
 
         // 내역이나 예산 설정이 바뀔 때마다 예산 알림을 띄울지 확인한다.
         val alerter = BudgetAlerter(this, repo)
@@ -52,3 +59,4 @@ class GagyebuApp : Application() {
 
 val Context.repo: Repository get() = (applicationContext as GagyebuApp).repo
 val Context.drive: DriveSync get() = (applicationContext as GagyebuApp).drive
+val Context.appLock: com.gagyebu.app.security.AppLock get() = (applicationContext as GagyebuApp).lock

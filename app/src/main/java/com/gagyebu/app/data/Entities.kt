@@ -62,6 +62,8 @@ data class PendingPayment(
     val suggestedCategoryId: Long? = null,
     val status: String = PendingStatus.PENDING,
     val receivedAt: Long = System.currentTimeMillis(),
+    /** 버린 시각 (0.7.1). 버린 지 30일 지나면 저절로 지운다. 예전에 버린 것은 비어 있어 받은 시각으로 센다 */
+    val discardedAt: Long? = null,
 )
 
 /** 가맹점 이름 -> 마지막으로 고른 카테고리. key는 MerchantKey.exact 또는 "b:" + MerchantKey.brand */

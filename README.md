@@ -7,6 +7,8 @@ Kotlin + Jetpack Compose로 만든 네이티브 앱이라 Node.js는 필요 없�
 * 앱 ID: `com.gagyebu.app` (플레이스토어에 한 번 올리면 못 바꿔요. 바꾸려면 올리기 전에 말해 주세요)
 * 저장한 내역은 폰 안에만 있어요 (구글 백업은 2차)
 
+> **고치거나 기능을 넣을 때는 [CONTRIBUTING.md](CONTRIBUTING.md)의 규칙(이슈 → 브랜치 → PR → 머지)을 따라요.**
+
 ## APK 받기 (GitHub, 보석 루프 때와 같은 방법)
 
 1. github.com에서 New repository → 이름 `gagyebu` → Private → Create.

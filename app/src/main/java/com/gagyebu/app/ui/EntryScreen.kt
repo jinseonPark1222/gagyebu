@@ -102,6 +102,8 @@ data class EntryState(
     val fromPendingId: Long? = null,
     /** 낸 카드 (지출만) */
     val cardId: Long? = null,
+    /** 할부 개월 (1 = 일시불). 새로 넣는 지출만 */
+    val months: Int = 1,
 )
 
 class EntryViewModel(app: Application, handle: SavedStateHandle) : AndroidViewModel(app) {
@@ -147,6 +149,7 @@ class EntryViewModel(app: Application, handle: SavedStateHandle) : AndroidViewMo
                 date = t.toLocalDate(),
                 time = t.toLocalTime().withSecond(0).withNano(0),
                 fromPendingId = p.id,
+                months = if (p.txType == TxType.EXPENSE.name) com.gagyebu.app.core.Installments.monthsIn(p.rawText) else 1,
             )
         }
         if (id > 0) viewModelScope.launch {
@@ -181,6 +184,7 @@ class EntryViewModel(app: Application, handle: SavedStateHandle) : AndroidViewMo
     fun pickParent(id: Long) = _state.update { it.copy(parentId = id, subId = null) }
     fun pickSub(id: Long) = _state.update { it.copy(subId = if (it.subId == id) null else id) }
     fun pickCard(id: Long?) = _state.update { it.copy(cardId = id) }
+    fun setMonths(n: Int) = _state.update { it.copy(months = n) }
     fun setMerchant(v: String) = _state.update { it.copy(merchant = v) }
     fun setMemo(v: String) = _state.update { it.copy(memo = v) }
     fun setDate(d: LocalDate) = _state.update { it.copy(date = d) }
@@ -208,8 +212,13 @@ class EntryViewModel(app: Application, handle: SavedStateHandle) : AndroidViewMo
                 cardId = if (st.kind == Kind.EXPENSE) st.cardId else null,
             )
             val fromPending = st.fromPendingId
+            // 할부: 새로 넣는 지출이고 2개월 이상이면 매달 나눠 넣는다
+            val months = if (st.editingId == null && st.kind == Kind.EXPENSE && !st.negative) st.months else 1
             if (fromPending != null) {
-                repo.savePendingAs(fromPending, item)
+                repo.savePendingAs(fromPending, item, months)
+            } else if (months >= 2) {
+                repo.insertSplit(item, months)
+                if (categoryId != null && item.merchant.isNotBlank()) repo.rememberMerchant(item.merchant, categoryId)
             } else {
                 repo.upsertItem(item)
                 if (categoryId != null && item.merchant.isNotBlank()) repo.rememberMerchant(item.merchant, categoryId)
@@ -362,6 +371,28 @@ fun EntryScreen(
                                 .padding(horizontal = 14.dp),
                             contentAlignment = Alignment.Center,
                         ) { Text("+ 카드", fontSize = 14.sp, color = Palette.Sub) }
+                    }
+                }
+                // 할부 (새로 넣는 지출만)
+                if (st.editingId == null && !st.negative) {
+                    Text("할부", fontSize = 12.sp, color = Palette.Muted, modifier = Modifier.padding(horizontal = 20.dp))
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp),
+                    ) {
+                        items(listOf(1, 2, 3, 4, 5, 6, 10, 12, 24), key = { "m$it" }) { n ->
+                            PickChip(if (n == 1) "일시불" else "${n}개월", selected = st.months == n, onClick = { vm.setMonths(n) })
+                        }
+                    }
+                    if (st.months >= 2) {
+                        val total = maxOf(0L, Calculator.evaluate(st.expr))
+                        Text(
+                            if (total > 0) "매달 ${won(com.gagyebu.app.core.Installments.monthly(total, st.months))}씩 ${st.months}달에 나눠 넣어요 (메모에 '할부 1/${st.months}')"
+                            else "금액을 넣으면 매달 나눠 넣을 금액이 보여요",
+                            fontSize = 12.sp,
+                            color = Palette.TealDark,
+                            modifier = Modifier.padding(horizontal = 20.dp),
+                        )
                     }
                 }
                 Text("카테고리", fontSize = 12.sp, color = Palette.Muted, modifier = Modifier.padding(horizontal = 20.dp))

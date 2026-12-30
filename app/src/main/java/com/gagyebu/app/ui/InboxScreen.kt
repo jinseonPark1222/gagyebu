@@ -48,6 +48,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.gagyebu.app.core.DuplicateChecker
 import com.gagyebu.app.core.TxType
 import com.gagyebu.app.data.Category
+import com.gagyebu.app.data.DISCARD_KEEP_DAYS
 import com.gagyebu.app.data.Kind
 import com.gagyebu.app.data.PendingPayment
 import com.gagyebu.app.data.Time
@@ -74,8 +75,8 @@ class InboxViewModel(app: Application) : AndroidViewModel(app) {
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), InboxState())
 
     // 저장·버리기 뒤 5초 동안 '되돌리기'를 띄운다 (실수로 누른 경우)
-    fun save(p: PendingPayment, categoryId: Long?, label: String) = viewModelScope.launch {
-        val undo = repo.savePending(p, categoryId)
+    fun save(p: PendingPayment, categoryId: Long?, label: String, split: Boolean = true) = viewModelScope.launch {
+        val undo = repo.savePending(p, categoryId, split)
         repo.offerUndo("${p.merchant.ifBlank { "결제" }}${if (categoryId != null) " → $label" else ""} 저장했어요", undo)
     }
 
@@ -91,9 +92,10 @@ class InboxViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun restore(p: PendingPayment) = viewModelScope.launch { repo.restorePending(p) }
+    fun emptyDiscarded() = viewModelScope.launch { repo.emptyDiscarded() }
 
-    fun saveAll(choices: Map<Long, Long>, skip: Set<Long>) = viewModelScope.launch {
-        val (n, undo) = repo.saveAllPending(choices, skip)
+    fun saveAll(choices: Map<Long, Long>, skip: Set<Long>, noSplit: Set<Long> = emptySet()) = viewModelScope.launch {
+        val (n, undo) = repo.saveAllPending(choices, skip, noSplit)
         if (n > 0) repo.offerUndo("${n}건 저장했어요", undo)
     }
 }
@@ -103,6 +105,21 @@ fun InboxScreen(onGoHome: () -> Unit, onEditPending: (Long) -> Unit, vm: InboxVi
     val s by vm.state.collectAsStateWithLifecycle()
     var showDiscarded by remember { mutableStateOf(false) }
     val choices = remember { mutableStateMapOf<Long, Long>() }
+    // 버린 알림 비우기 확인 창
+    var confirmEmpty by remember { mutableStateOf(false) }
+    if (confirmEmpty) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { confirmEmpty = false },
+            title = { Text("버린 알림 ${s.discarded.size}개를 지울까요?") },
+            text = { Text("지운 알림은 되돌릴 수 없어요. 이미 저장한 가계부 내역에는 영향이 없어요.", fontSize = 14.sp) },
+            confirmButton = {
+                TextButton(onClick = { vm.emptyDiscarded(); confirmEmpty = false }) { Text("모두 지우기", color = Palette.Orange) }
+            },
+            dismissButton = { TextButton(onClick = { confirmEmpty = false }) { Text("취소") } },
+        )
+    }
+    // 할부 결제를 '한 번에' 넣기로 고른 결제
+    val noSplit = remember { mutableStateMapOf<Long, Boolean>() }
     val lookup = remember(s.categories) { CategoryLookup(s.categories) }
     val transferPairs = remember(s.pending) { findSelfTransfers(s.pending) }
     // '분류된 것 저장'으로 저장될 건수: 카테고리가 정해졌고 내 계좌 이체가 아닌 것
@@ -112,7 +129,8 @@ fun InboxScreen(onGoHome: () -> Unit, onEditPending: (Long) -> Unit, vm: InboxVi
         ScreenTitle("대기함") {
             if (!showDiscarded && readyCount > 0) {
                 TextButton(onClick = {
-                    vm.saveAll(choices.toMap(), transferPairs.keys)
+                    vm.saveAll(choices.toMap(), transferPairs.keys, noSplit.keys.toSet())
+                    noSplit.clear()
                     choices.clear()
                 }) { Text("분류된 ${readyCount}건 저장", color = Palette.Teal, fontWeight = FontWeight.SemiBold) }
             }
@@ -147,9 +165,12 @@ fun InboxScreen(onGoHome: () -> Unit, onEditPending: (Long) -> Unit, vm: InboxVi
                         onChoose = { choices[p.id] = it },
                         onSave = {
                             val cat = choices[p.id] ?: p.suggestedCategoryId
-                            vm.save(p, cat, lookup.label(cat))
+                            vm.save(p, cat, lookup.label(cat), split = noSplit[p.id] != true)
                             choices.remove(p.id)
+                            noSplit.remove(p.id)
                         },
+                        split = noSplit[p.id] != true,
+                        onSplit = { if (it) noSplit.remove(p.id) else noSplit[p.id] = true },
                         onDiscard = { vm.discard(p); choices.remove(p.id) },
                         onEdit = { onEditPending(p.id) },
                         transferPartner = transferPairs[p.id],
@@ -163,11 +184,31 @@ fun InboxScreen(onGoHome: () -> Unit, onEditPending: (Long) -> Unit, vm: InboxVi
             } else {
                 if (s.discarded.isEmpty()) {
                     item { WhiteCard { Text("버린 알림이 없어요", color = Palette.Muted, fontSize = 14.sp) } }
+                } else {
+                    item(key = "discard-head") {
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                "버린 지 ${DISCARD_KEEP_DAYS}일 지나면 저절로 지워져요",
+                                fontSize = 12.sp,
+                                color = Palette.Muted,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(onClick = { confirmEmpty = true }) { Text("버린 알림 비우기", color = Palette.Orange) }
+                        }
+                    }
                 }
                 items(s.discarded, key = { it.id }) { p ->
                     WhiteCard(padding = 16.dp) {
                         PaymentLine(p, emoji = "🗑️")
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            val since = (System.currentTimeMillis() - (p.discardedAt ?: p.receivedAt)) / 86_400_000L
+                            val left = (DISCARD_KEEP_DAYS - since).coerceAtLeast(0L)
+                            Text(
+                                if (left <= 1) "곧 삭제" else "${left}일 뒤 삭제",
+                                fontSize = 12.sp,
+                                color = Palette.Muted,
+                                modifier = Modifier.weight(1f),
+                            )
                             TextButton(onClick = { vm.restore(p) }) { Text("대기함으로 되돌리기", color = Palette.Teal) }
                         }
                     }
@@ -242,7 +283,12 @@ private fun PendingCard(
     onEdit: () -> Unit,
     transferPartner: PendingPayment? = null,
     onDiscardBoth: (PendingPayment) -> Unit = {},
+    split: Boolean = true,
+    onSplit: (Boolean) -> Unit = {},
 ) {
+    val months = remember(p.id) {
+        if (p.txType == TxType.EXPENSE.name) com.gagyebu.app.core.Installments.monthsIn(p.rawText) else 1
+    }
     val kind = if (p.txType == TxType.INCOME.name) Kind.INCOME else Kind.EXPENSE
     val current = chosen ?: p.suggestedCategoryId
     val currentTop = lookup.top(current)
@@ -273,6 +319,20 @@ private fun PendingCard(
                 fontSize = 12.sp,
                 color = Palette.Muted,
             )
+        }
+
+        if (months >= 2) {
+            Spacer(Modifier.height(10.dp))
+            Column(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(Palette.Chip).padding(horizontal = 12.dp, vertical = 9.dp),
+            ) {
+                Text("💳 ${months}개월 할부 결제예요", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Palette.Ink)
+                Spacer(Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    SmallPick("매달 ${won(com.gagyebu.app.core.Installments.monthly(p.amount, months))} × $months", selected = split) { onSplit(true) }
+                    SmallPick("한 번에 ${won(p.amount)}", selected = !split) { onSplit(false) }
+                }
+            }
         }
 
         Spacer(Modifier.height(12.dp))
@@ -311,7 +371,7 @@ private fun PendingCard(
 
 /** 대기함 카드 안의 작은 카테고리 칩 */
 @Composable
-private fun SmallPick(label: String, selected: Boolean, light: Boolean = false, onClick: () -> Unit) {
+fun SmallPick(label: String, selected: Boolean, light: Boolean = false, onClick: () -> Unit) {
     Box(
         Modifier
             .height(if (light) 30.dp else 34.dp)

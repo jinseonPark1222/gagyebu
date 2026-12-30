@@ -68,6 +68,11 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.runtime.saveable.rememberSaveable
+import com.gagyebu.app.appLock
+import com.gagyebu.app.drive
 import com.gagyebu.app.BuildConfig
 import com.gagyebu.app.core.PaymentParser
 import com.gagyebu.app.data.Category
@@ -165,21 +170,21 @@ fun MoreScreen(
         onPauseOrDispose { }
     }
 
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-        ScreenTitle("더보기")
-        GoogleBackupCard()
-        Spacer(Modifier.height(12.dp))
-        WhiteCard(Modifier.padding(horizontal = 16.dp), padding = 4.dp) {
-            MenuRow("한 달 예산", if (budget > 0) won(budget) else "정하지 않음") { showBudget = true }
-            MenuRow("한 달 시작일", if (startDay == 1) "매달 1일" else "매달 ${startDay}일") { showStartDay = true }
-            MenuRow("고정 지출·수입", if (fixedItems.isEmpty()) "월세·구독료" else "${fixedItems.count { it.active }}개", onClick = onFixed)
-            MenuRow("저축", if (goals.isEmpty()) "시작일부터 모은 돈" else "목표 ${goals.size}개", onClick = onSavings)
-            MenuRow("카테고리 편집", "이모지·소분류·예산", onClick = onCategories)
-            MenuRow("카드", "카드별 지출·예산", onClick = onCards)
-        }
-        Spacer(Modifier.height(12.dp))
-        DisplaySettingsCard(budget)
-        Spacer(Modifier.height(12.dp))
+    // 더보기 안의 하위 화면: null(목록) / notify / display / lock / backup  (0.8.0)
+    // 탭을 옮겼다 오면 목록부터 (remember라서 화면을 떠나면 닫힌다)
+    var page by remember { mutableStateOf<String?>(null) }
+    BackHandler(enabled = page != null) { page = null }
+    val lockOn by context.appLock.enabled.collectAsStateWithLifecycle()
+    val lockType by context.appLock.type.collectAsStateWithLifecycle()
+    val driveState by context.drive.state.collectAsStateWithLifecycle()
+    val driveEmail = driveState.email.takeIf { driveState.connected }
+    val themeMode by repo.prefs.theme.collectAsStateWithLifecycle()
+    val reportOn by repo.prefs.monthlyReportOn.collectAsStateWithLifecycle()
+    val cards by repo.prefs.cards.collectAsStateWithLifecycle()
+
+    when (page) {
+        "notify" -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+            BackTitle("알림", onBack = { page = null })
         if ((alertOn || inboxNotifyOn) && !canNotify) {
             Text(
                 "휴대폰 알림이 꺼져 있어서 알림을 띄울 수 없어요. 눌러서 켜기",
@@ -217,6 +222,8 @@ fun MoreScreen(
                 )
             }
         }
+        Spacer(Modifier.height(12.dp))
+        MonthlyReportCard(askNotify)
         Spacer(Modifier.height(12.dp))
         WhiteCard(Modifier.padding(horizontal = 16.dp), padding = 16.dp) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -261,6 +268,7 @@ fun MoreScreen(
             }
         }
         Spacer(Modifier.height(12.dp))
+            SectionLabel("결제 알림 읽기")
         WhiteCard(Modifier.padding(horizontal = 16.dp), padding = 4.dp) {
             MenuRow("알림 접근", if (listenerOn) "허용됨" else "꺼짐", valueColor = if (listenerOn) Palette.Teal else Palette.Orange) {
                 context.startActivity(
@@ -271,23 +279,75 @@ fun MoreScreen(
             MenuRow("알림 인식 테스트", "문구 붙여넣어 확인", onClick = onParserTest)
         }
         Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(24.dp))
+        }
+        "display" -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+            BackTitle("화면", onBack = { page = null })
+            DisplaySettingsCard(budget)
+            Spacer(Modifier.height(24.dp))
+        }
+        "lock" -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+            BackTitle("앱 잠금", onBack = { page = null })
+            AppLockSettings()
+            Spacer(Modifier.height(24.dp))
+        }
+        "backup" -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+            BackTitle("백업·내보내기", onBack = { page = null })
+            GoogleBackupCard()
+            Spacer(Modifier.height(12.dp))
+            SectionLabel("파일로 직접")
         WhiteCard(Modifier.padding(horizontal = 16.dp), padding = 4.dp) {
             MenuRow("백업 파일 만들기", "파일로 직접 보관") { backupLauncher.launch("가계부_백업_$stamp.json") }
             MenuRow("백업에서 되돌리기", "파일 고르기") { restoreLauncher.launch(arrayOf("application/json", "application/octet-stream", "text/plain")) }
             MenuRow("엑셀로 내보내기", "CSV 파일") { csvLauncher.launch("가계부_$stamp.csv") }
         }
         Spacer(Modifier.height(12.dp))
-        WhiteCard(Modifier.padding(horizontal = 16.dp), padding = 4.dp) {
-            MenuRow("업데이트 내역", "버전 ${BuildConfig.VERSION_NAME}", onClick = onPatchNotes)
+            Spacer(Modifier.height(24.dp))
         }
-        Spacer(Modifier.height(12.dp))
-        Text(
-            "버전 ${BuildConfig.VERSION_NAME} · 내역은 이 폰에 저장되고, 구글 계정을 연결하면 내 구글 드라이브에도 백업돼요.",
-            fontSize = 12.sp,
-            color = Palette.Muted,
-            modifier = Modifier.padding(horizontal = 20.dp),
-        )
-        Spacer(Modifier.height(24.dp))
+        else -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+            ScreenTitle("더보기")
+            SectionLabel("가계부")
+            WhiteCard(Modifier.padding(horizontal = 16.dp), padding = 4.dp) {
+                IconMenuRow("💰", "한 달 예산", if (budget > 0) won(budget) else "정하지 않음") { showBudget = true }
+                IconMenuRow("📅", "한 달 시작일", if (startDay == 1) "매달 1일" else "매달 ${startDay}일") { showStartDay = true }
+                IconMenuRow("📌", "고정 지출·수입", if (fixedItems.isEmpty()) "월세·구독료" else "${fixedItems.count { it.active }}개", onClick = onFixed)
+                IconMenuRow("🐷", "저축", if (goals.isEmpty()) "모은 돈 보기" else "목표 ${goals.size}개", onClick = onSavings)
+                IconMenuRow("🏷️", "카테고리", "이모지·소분류·예산", onClick = onCategories)
+                IconMenuRow("💳", "카드", cards.count { !it.archived }.let { if (it > 0) "${it}장" else "카드별 지출·한도" }, onClick = onCards)
+            }
+            SectionLabel("설정")
+            WhiteCard(Modifier.padding(horizontal = 16.dp), padding = 4.dp) {
+                val onCount = listOf(inboxNotifyOn, alertOn, reportOn).count { it }
+                IconMenuRow(
+                    "🔔", "알림",
+                    if (!listenerOn) "결제 알림 읽기 꺼짐" else if ((alertOn || inboxNotifyOn) && !canNotify) "폰 알림 꺼짐" else "${onCount}개 켜짐",
+                    valueColor = if (!listenerOn || ((alertOn || inboxNotifyOn) && !canNotify)) Palette.Orange else Palette.Muted,
+                ) { page = "notify" }
+                IconMenuRow("🎨", "화면", when (themeMode) { "dark" -> "어둡게"; "light" -> "밝게"; else -> if (Palette.dark) "어둡게" else "밝게" } + " · 달력·위젯") { page = "display" }
+                IconMenuRow(
+                    "🔒", "앱 잠금",
+                    if (!lockOn) "꺼짐" else if (lockType == com.gagyebu.app.security.AppLock.TYPE_PATTERN) "패턴" else "PIN",
+                    valueColor = if (lockOn) Palette.Teal else Palette.Muted,
+                ) { page = "lock" }
+                IconMenuRow(
+                    "☁️", "백업·내보내기",
+                    if (driveEmail != null) "구글 드라이브 연결됨" else "구글 연결·파일·엑셀",
+                    valueColor = if (driveEmail != null) Palette.Teal else Palette.Muted,
+                ) { page = "backup" }
+            }
+            SectionLabel("정보")
+            WhiteCard(Modifier.padding(horizontal = 16.dp), padding = 4.dp) {
+                IconMenuRow("📝", "업데이트 내역", "버전 ${BuildConfig.VERSION_NAME}", onClick = onPatchNotes)
+            }
+            Spacer(Modifier.height(12.dp))
+            Text(
+                "버전 ${BuildConfig.VERSION_NAME} · 내역은 이 폰에 저장되고, 구글 계정을 연결하면 내 구글 드라이브에도 백업돼요.",
+                fontSize = 12.sp,
+                color = Palette.Muted,
+                modifier = Modifier.padding(horizontal = 20.dp),
+            )
+            Spacer(Modifier.height(24.dp))
+        }
     }
 
     if (showBudget) {
@@ -343,6 +403,19 @@ private fun DisplaySettingsCard(budget: Long) {
                     else -> if (Palette.dark) 1 else 0
                 },
                 onSelect = { prefs.setTheme(if (it == 1) "dark" else "light") },
+            )
+        }
+        Spacer(Modifier.height(18.dp))
+        val noSpendOn by prefs.noSpendOn.collectAsStateWithLifecycle()
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("무지출 데이 🌱", fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                Text("하나도 안 쓴 날을 달력에 새싹으로 표시해요", fontSize = 12.sp, color = Palette.Muted)
+            }
+            Switch(
+                checked = noSpendOn,
+                onCheckedChange = { prefs.setNoSpendOn(it) },
+                colors = SwitchDefaults.colors(checkedTrackColor = Palette.Teal),
             )
         }
         Spacer(Modifier.height(18.dp))
@@ -470,6 +543,41 @@ private fun StartDayDialog(current: Int, onSave: (Int) -> Unit, onDismiss: () ->
         confirmButton = { TextButton(onClick = { onSave(day) }) { Text("저장") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("취소") } },
     )
+}
+
+/** 더보기 묶음 제목 (가계부·설정·정보) */
+@Composable
+fun SectionLabel(text: String) {
+    Text(
+        text,
+        fontSize = 13.sp,
+        fontWeight = FontWeight.SemiBold,
+        color = Palette.Muted,
+        modifier = Modifier.padding(start = 24.dp, end = 24.dp, top = 18.dp, bottom = 8.dp),
+    )
+}
+
+/** 왼쪽에 이모지 아이콘이 있는 메뉴 줄 */
+@Composable
+fun IconMenuRow(icon: String, title: String, value: String, valueColor: Color = Palette.Muted, onClick: () -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier.size(34.dp).clip(RoundedCornerShape(10.dp)).background(Palette.Chip),
+            contentAlignment = Alignment.Center,
+        ) { Text(icon, fontSize = 17.sp) }
+        Spacer(Modifier.width(12.dp))
+        Text(title, fontSize = 15.sp, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+        Text(value, fontSize = 13.sp, color = valueColor, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 170.dp))
+        Spacer(Modifier.width(4.dp))
+        Text("›", fontSize = 18.sp, color = Palette.Muted)
+    }
 }
 
 @Composable
@@ -685,7 +793,8 @@ private fun CategoryEditor(
             modifier = Modifier.fillMaxWidth(),
         )
 
-        if (target.id != 0L && target.parentId == null && target.kind == Kind.EXPENSE) {
+        // 소분류: 지출·수입 모두 (수입도 '월급 > 기본급·상여' 처럼 나눌 수 있게, 0.7.2)
+        if (target.id != 0L && target.parentId == null) {
             Text("소분류 (선택)", fontSize = 12.sp, color = Palette.Muted)
             subs.forEach { s ->
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -697,7 +806,7 @@ private fun CategoryEditor(
                 OutlinedTextField(
                     value = subName,
                     onValueChange = { subName = it.take(10) },
-                    label = { Text("소분류 이름 (예: 배달)") },
+                    label = { Text(if (target.kind == Kind.INCOME) "소분류 이름 (예: 상여금)" else "소분류 이름 (예: 배달)") },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                     keyboardActions = KeyboardActions(onDone = {
@@ -907,5 +1016,47 @@ private fun ResultLine(label: String, value: String) {
     Row(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
         Text(label, fontSize = 14.sp, color = Palette.Muted, modifier = Modifier.width(88.dp))
         Text(value, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+    }
+}
+
+/** 달마다 결산 알림 켜기/끄기 + 지금 한 번 받아보기 */
+@Composable
+private fun MonthlyReportCard(askNotify: () -> Unit) {
+    val context = LocalContext.current
+    val repo = context.repo
+    val on by repo.prefs.monthlyReportOn.collectAsStateWithLifecycle()
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    var result by remember { mutableStateOf<String?>(null) }
+    WhiteCard(Modifier.padding(horizontal = 16.dp), padding = 16.dp) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("달마다 결산 알림", fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                Text("새 달이 시작되면 지난달을 정리해서 알려줘요 (예산 대비·늘어난 카테고리·무지출 데이)", fontSize = 12.sp, color = Palette.Muted)
+            }
+            Switch(
+                checked = on,
+                onCheckedChange = { repo.prefs.setMonthlyReportOn(it); if (it) askNotify() },
+                colors = SwitchDefaults.colors(checkedTrackColor = Palette.Teal),
+            )
+        }
+        if (on) {
+            Text(
+                "지난달 결산 지금 받아보기",
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = Palette.TealDark,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable {
+                        if (!BudgetAlerter.canNotify(context)) { askNotify(); return@clickable }
+                        scope.launch {
+                            val ok = com.gagyebu.app.notify.MonthlyReport.sendNow(context, repo)
+                            result = if (ok) "알림을 보냈어요. 폰 알림을 확인해 보세요." else "지난달에 기록한 내역이 없어서 보낼 결산이 없어요."
+                        }
+                    }
+                    .padding(vertical = 8.dp),
+            )
+            result?.let { Text(it, fontSize = 12.sp, color = Palette.Muted) }
+        }
     }
 }
